@@ -267,35 +267,107 @@ window.App = (() => {
     L.border = mk({ fillOpacity: 0, strokeColor: '#333', strokeWeight: 1, strokeOpacity: 0.6, clickable: false, zIndex: 2 });
     L.zone = mk({ fillOpacity: 0, strokeColor: '#e63946', strokeWeight: 2.5, clickable: false, zIndex: 3 });
     L.q = mk(f => ({ fillColor: f.getProperty('color'), fillOpacity: f.getProperty('fill') || 0.06, strokeColor: f.getProperty('color'), strokeWeight: 2, clickable: false, zIndex: 4 }));
-    L.poi = mk(f => ({ icon: dot('#ffb703', 6), title: f.getProperty('name'), fillOpacity: 0, strokeColor: '#ffb703', strokeWeight: 2, zIndex: 5 }));
-    L.st = mk(f => ({ icon: dot(f.getProperty('color'), f.getProperty('s')), title: f.getProperty('name'), zIndex: 6 }));
+    L.poi = mk({ fillOpacity: 0, strokeColor: '#ffb703', strokeWeight: 2, clickable: false, zIndex: 5 });
     L.pin = mk(f => ({ icon: dot(f.getProperty('color'), 11), label: { text: f.getProperty('label'), color: '#fff', fontWeight: '700', fontSize: '11px' }, zIndex: 8 }));
     L.me = mk({ icon: { path: G.SymbolPath.CIRCLE, scale: 8, fillColor: '#1a73e8', fillOpacity: 1, strokeColor: '#fff', strokeWeight: 2.5 }, clickable: false, zIndex: 9 });
     accCircle = new G.Circle({ map, fillColor: '#1a73e8', fillOpacity: 0.12, strokeWeight: 0, clickable: false, radius: 0, center: { lat: 0, lng: 0 } });
     info = new G.InfoWindow();
-    for (const l of [L.st, L.poi, L.pin]) l.addListener('click', e => onMapClick(e.latLng, e.feature));
+    dots = makeDots();
+    L.pin.addListener('click', e => onMapClick(e.latLng, e.feature));
     map.addListener('click', e => onMapClick(e.latLng));
+    map.addListener('idle', () => dots.draw());
     setGeo(L.border, D.boundary);
     if (me) setGeo(L.me, ptF(me, {}));
   }
+  // Only rebuild a layer when its contents actually changed.
+  const layerKey = new Map();
   function setGeo(layer, gj) {
     if (!layer) return;
+    const last = layerKey.get(layer);
+    if (last && last.ref === gj) return;
+    const k = gj ? JSON.stringify(gj) : '';
+    if (last && last.k === k) { last.ref = gj; return; }
+    layerKey.set(layer, { ref: gj, k });
     layer.forEach(f => layer.remove(f));
     if (gj) layer.addGeoJson(gj);
+  }
+
+  // All station and place dots are painted on one canvas instead of hundreds of
+  // separate markers. The canvas is larger than the screen so panning shows
+  // already-drawn dots; it is redrawn when the map stops moving.
+  let dots = null;
+  function makeDots() {
+    const G = google.maps;
+    class Dots extends G.OverlayView {
+      constructor() {
+        super();
+        this.pts = [];
+        this.cv = document.createElement('canvas');
+        this.cv.style.cssText = 'position:absolute;pointer-events:none';
+      }
+      onAdd() { this.getPanes().overlayLayer.appendChild(this.cv); }
+      onRemove() { this.cv.remove(); }
+      setPoints(pts) { this.pts = pts; this.draw(); }
+      visible() { const z = map.getZoom(); return this.pts.filter(p => !p.minZoom || z >= p.minZoom); }
+      draw() {
+        const pr = this.getProjection();
+        if (!pr) return;
+        const div = map.getDiv(), w = div.offsetWidth, h = div.offsetHeight, m = 0.5;
+        const W = Math.round(w * (1 + 2 * m)), H = Math.round(h * (1 + 2 * m));
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const tl = pr.fromLatLngToDivPixel(pr.fromContainerPixelToLatLng(new G.Point(-w * m, -h * m)));
+        const cv = this.cv;
+        cv.style.left = tl.x + 'px'; cv.style.top = tl.y + 'px';
+        cv.style.width = W + 'px'; cv.style.height = H + 'px';
+        if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+        const ctx = cv.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, W, H);
+        ctx.strokeStyle = '#fff';
+        for (const p of this.visible()) {
+          const d = pr.fromLatLngToDivPixel(new G.LatLng(p.lat, p.lon));
+          const x = d.x - tl.x, y = d.y - tl.y;
+          if (x < -10 || y < -10 || x > W + 10 || y > H + 10) continue;
+          ctx.beginPath();
+          ctx.arc(x, y, p.r, 0, 6.2832);
+          ctx.fillStyle = p.color; ctx.fill();
+          ctx.lineWidth = p.r > 3 ? 1.5 : 1; ctx.stroke();
+        }
+      }
+      // Nearest dot within finger reach of a tap, or null.
+      hit(latLng) {
+        const pr = this.getProjection();
+        if (!pr) return null;
+        const c = pr.fromLatLngToContainerPixel(latLng);
+        let best = null, bd = 16 * 16;
+        for (const p of this.visible()) {
+          const q = pr.fromLatLngToContainerPixel(new G.LatLng(p.lat, p.lon));
+          const d = (q.x - c.x) ** 2 + (q.y - c.y) ** 2;
+          if (d < bd) { bd = d; best = p; }
+        }
+        return best;
+      }
+    }
+    const o = new Dots();
+    o.setMap(map);
+    return o;
   }
   const ptF = (ll, props) => ({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: [ll[1], ll[0]] } });
   const fc = feats => ({ type: 'FeatureCollection', features: feats });
 
   function onMapClick(latLng, feature) {
-    let ll = [latLng.lat(), latLng.lng()], name = null;
+    let ll = [latLng.lat(), latLng.lng()], name = null, sub = null;
     if (feature) {
-      name = feature.getProperty('name');
+      name = feature.getProperty('name'); sub = feature.getProperty('sub');
       const g = feature.getGeometry();
       if (g && g.getType() === 'Point') { const p = g.get(); ll = [p.lat(), p.lng()]; }
+    } else if (dots) {
+      const d = dots.hit(latLng);
+      if (d) { ll = [d.lat, d.lon]; name = d.name; sub = d.sub; }
     }
     if (pick) { finishPick(ll, name); return; }
     if (name && info) {
-      info.setContent('<b>' + esc(name) + '</b>' + (feature.getProperty('sub') ? '<br>' + esc(feature.getProperty('sub')) : ''));
+      info.setContent('<b>' + esc(name) + '</b>' + (sub ? '<br>' + esc(sub) : ''));
       info.setPosition({ lat: ll[0], lng: ll[1] });
       info.open({ map });
     }
@@ -314,9 +386,17 @@ window.App = (() => {
       try {
         const rem = remaining();
         lastRem = rem;
-        const mask = rem ? Geo.diff(Geo.regionBox(D.boundary), rem) : Geo.regionBox(D.boundary);
+        // Draw a simplified copy (about 5 m accuracy): same look, far fewer corners to move when panning.
+        let show = rem, mask;
+        try {
+          show = rem && turf.simplify(rem, { tolerance: 0.00005 });
+          mask = show ? Geo.diff(Geo.regionBox(D.boundary), show) : Geo.regionBox(D.boundary);
+        } catch (e) {
+          show = rem;
+          mask = rem ? Geo.diff(Geo.regionBox(D.boundary), rem) : Geo.regionBox(D.boundary);
+        }
         setGeo(L.mask, mask && turf.rewind(mask));
-        setGeo(L.zone, rem);
+        setGeo(L.zone, show);
         if (!rem) toast('No area left: check your answers');
       } catch (e) { console.error(e); toast('Map calculation failed: ' + e.message); }
       busy(false);
@@ -334,7 +414,7 @@ window.App = (() => {
 
   function qShapes(q, color, fill) {
     const out = [];
-    if (q.type === 'radar' || q.type === 'tentacle') out.push(Object.assign(Geo.circle(q.o, q.r), { properties: { color, fill } }));
+    if (q.type === 'radar' || q.type === 'tentacle') out.push(Object.assign(Geo.circle(q.o, q.r, 40), { properties: { color, fill } }));
     if (q.type === 'thermo') out.push({ type: 'Feature', properties: { color }, geometry: { type: 'LineString', coordinates: [[q.a[1], q.a[0]], [q.b[1], q.b[0]]] } });
     return out;
   }
@@ -350,15 +430,14 @@ window.App = (() => {
     if (!map) return;
     const poss = possibleStations();
     const okSet = poss ? new Set(poss.map(pkey)) : null;
-    const st = [];
+    const pts = [];
     for (const t of TRANSIT) {
       if (!S.transit[t]) continue;
       for (const p of places(t)) {
         const ok = !okSet || okSet.has(pkey(p));
-        st.push(ptF([p.lat, p.lon], { name: p.name, sub: CATS[t].label, color: ok ? CATS[t].color : '#9aa0a6', s: t === 'bus' ? 3 : 4.5 }));
+        pts.push({ lat: p.lat, lon: p.lon, name: p.name, sub: CATS[t].label, color: ok ? CATS[t].color : '#9aa0a6', r: t === 'bus' ? 3 : 4.5, minZoom: t === 'bus' ? 13 : 0 });
       }
     }
-    setGeo(L.st, fc(st));
 
     const qs = [], pins = [];
     const formOpen = (tab === 'ask') || (tab === 'answer' && manual && !pending);
@@ -377,7 +456,7 @@ window.App = (() => {
     }
     if (formOpen) {
       const col = QTYPES[draft.type].color;
-      if ((draft.type === 'radar' || draft.type === 'tentacle') && draft.o && draft.r) qs.push(Object.assign(Geo.circle(draft.o, draft.r), { properties: { color: '#111', fill: 0.05 } }));
+      if ((draft.type === 'radar' || draft.type === 'tentacle') && draft.o && draft.r) qs.push(Object.assign(Geo.circle(draft.o, draft.r, 40), { properties: { color: '#111', fill: 0.05 } }));
       if (draft.type === 'thermo') {
         if (draft.a) pins.push(ptF(draft.a, { label: 'A', name: 'Start', color: col }));
         if (draft.b) pins.push(ptF(draft.b, { label: 'B', name: 'End', color: col }));
@@ -392,8 +471,12 @@ window.App = (() => {
     if (tab === 'setup') cat = placeCat;
     if (cat === 'district') setGeo(L.poi, D.districts);
     else if (cat === 'coastline') setGeo(L.poi, D.coastline);
-    else if (cat && !(TRANSIT.includes(cat) && S.transit[cat])) setGeo(L.poi, fc(places(cat).map(p => ptF([p.lat, p.lon], { name: p.name, sub: CATS[cat].label }))));
-    else setGeo(L.poi, null);
+    else {
+      setGeo(L.poi, null);
+      if (cat && !(TRANSIT.includes(cat) && S.transit[cat]))
+        for (const p of places(cat)) pts.push({ lat: p.lat, lon: p.lon, name: p.name, sub: CATS[cat].label, color: '#ffb703', r: 6, minZoom: cat === 'bus' ? 13 : 0 });
+    }
+    dots.setPoints(pts);
   }
 
   function fitRemaining() {
