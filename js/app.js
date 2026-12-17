@@ -6,7 +6,7 @@ window.App = (() => {
   const r5 = n => Math.round(n * 1e5) / 1e5;
   const uid = () => Math.random().toString(36).slice(2, 9);
   // Bump on every change so you can see which version a phone is running (Setup tab).
-  const VERSION = '12 (17 Dec 2026)';
+  const VERSION = '13 (17 Dec 2026)';
 
   // ---------- Rules and presets (metric versions of the show's numbers, all editable) ----------
   const SIZES = {
@@ -43,7 +43,7 @@ window.App = (() => {
   function fresh(size, keep) {
     const z = SIZES[size || 'medium'];
     return {
-      v: 1, size: size || 'medium', zoneR: keep ? keep.zoneR : z.zoneR,
+      v: 1, size: size || 'medium', zoneR: keep ? keep.zoneR : z.zoneR, zoneRs: keep && keep.zoneRs ? keep.zoneRs : {},
       mode: keep ? keep.mode : 'digital', drawHelp: keep ? keep.drawHelp : false,
       transit: keep ? keep.transit : { tbane: true, trikk: false, train: false, bus: false },
       q: [], t: { hideStart: null, hideMins: keep ? keep.t.hideMins : z.hideMins, seekEnd: null, custom: [] },
@@ -82,17 +82,19 @@ window.App = (() => {
     return base.filter(p => !rm.has(pkey(p))).concat(S.places.add[cat] || []);
   }
   const catKey = c => JSON.stringify([S.places.rm[c], S.places.add[c]]);
+  // Hiding zone radius for a station type: its own value if set in Setup, else the game default.
+  const zr = t => (S.zoneRs && S.zoneRs[t]) || S.zoneR;
 
   // ---------- Geometry ----------
   let zoneCache = {}, qCache = {}, lastRem = null;
   function hidingArea() {
     const on = TRANSIT.filter(t => S.transit[t]);
-    const key = JSON.stringify([on, S.zoneR, on.map(catKey)]);
+    const key = JSON.stringify([on, on.map(zr), on.map(catKey)]);
     if (zoneCache.key === key) return zoneCache.geo;
     let g = D.boundary;
     if (on.length) {
-      const pts = [].concat(...on.map(places));
-      g = Geo.intersect(Geo.union(pts.map(p => Geo.circle([p.lat, p.lon], S.zoneR, 24))), D.boundary);
+      const circles = [].concat(...on.map(t => places(t).map(p => Geo.circle([p.lat, p.lon], zr(t), 24))));
+      g = Geo.intersect(Geo.union(circles), D.boundary);
     }
     zoneCache = { key, geo: g };
     return g;
@@ -337,21 +339,23 @@ window.App = (() => {
         if (V.zones) {
           // Hiding zones: one path per colour, filled once so overlaps don't get darker.
           // Radius in pixels from the same projection as the dots, so it stays in step during zoom animations.
-          const a = pr.fromLatLngToDivPixel(new G.LatLng(59.92, 10.75)), b = pr.fromLatLngToDivPixel(new G.LatLng(59.92 + S.zoneR / 111320, 10.75));
-          const rr = Math.abs(a.y - b.y);
+          // p.zone holds the radius in metres for that station's type.
+          const a = pr.fromLatLngToDivPixel(new G.LatLng(59.92, 10.75)), b = pr.fromLatLngToDivPixel(new G.LatLng(59.92 + 1000 / 111320, 10.75));
+          const ppm = Math.abs(a.y - b.y) / 1000;
           const byColor = new Map();
           for (const p of vis) {
             if (!p.zone) continue;
+            const rr = p.zone * ppm;
             const d = pr.fromLatLngToDivPixel(new G.LatLng(p.lat, p.lon));
             const x = d.x - tl.x, y = d.y - tl.y;
             if (x < -rr || y < -rr || x > W + rr || y > H + rr) continue;
             if (!byColor.has(p.color)) byColor.set(p.color, []);
-            byColor.get(p.color).push(x, y);
+            byColor.get(p.color).push(x, y, rr);
           }
           ctx.lineWidth = 1.5;
           for (const [color, xy] of byColor) {
             ctx.beginPath();
-            for (let i = 0; i < xy.length; i += 2) { ctx.moveTo(xy[i] + rr, xy[i + 1]); ctx.arc(xy[i], xy[i + 1], rr, 0, 6.2832); }
+            for (let i = 0; i < xy.length; i += 3) { ctx.moveTo(xy[i] + xy[i + 2], xy[i + 1]); ctx.arc(xy[i], xy[i + 1], xy[i + 2], 0, 6.2832); }
             ctx.fillStyle = color; ctx.globalAlpha = 0.13; ctx.fill();
             ctx.strokeStyle = color; ctx.globalAlpha = 0.7; ctx.stroke();
           }
@@ -453,7 +457,7 @@ window.App = (() => {
     const on = TRANSIT.filter(t => S.transit[t]);
     const pts = [].concat(...on.map(t => places(t).map(p => Object.assign({ t }, p))));
     if (!lastRem || pts.length > 400) return null;
-    return pts.filter(p => Geo.hits(lastRem, [p.lat, p.lon], S.zoneR));
+    return pts.filter(p => Geo.hits(lastRem, [p.lat, p.lon], zr(p.t)));
   }
 
   function qShapes(q, color, fill) {
@@ -536,7 +540,7 @@ window.App = (() => {
       if (!S.transit[t] || V.hide[t]) continue;
       for (const p of places(t)) {
         const ok = !okSet || okSet.has(pkey(p));
-        pts.push({ lat: p.lat, lon: p.lon, name: p.name, sub: CATS[t].label, color: ok ? CATS[t].color : '#9aa0a6', r: t === 'bus' ? 3 : 4.5, minZoom: t === 'bus' ? 13 : 0, zone: true });
+        pts.push({ lat: p.lat, lon: p.lon, name: p.name, sub: CATS[t].label, color: ok ? CATS[t].color : '#9aa0a6', r: t === 'bus' ? 3 : 4.5, minZoom: t === 'bus' ? 13 : 0, zone: zr(t) });
       }
     }
 
@@ -900,9 +904,14 @@ window.App = (() => {
         <option value="physical" ${S.mode === 'physical' ? 'selected' : ''}>Physical map: paper maps, the app only relays answers</option></select></label>`;
     if (physical()) h += `<label class="tog"><input type="checkbox" data-c="drawHelp" ${S.drawHelp ? 'checked' : ''}> Show drawing help with each answer</label>`;
     h += `<label>Game size <select data-c="size">${Object.entries(SIZES).map(([k, z]) => `<option value="${k}" ${k === S.size ? 'selected' : ''}>${z.label}</option>`).join('')}</select></label>
-      <label>Hiding zone radius around each station (m) <input type="number" min="50" step="50" data-c="zoneR" value="${S.zoneR}"></label>
-      <h4>Stations that count as hiding zones</h4><div class="toggles">`;
-    for (const t of TRANSIT) h += `<label class="tog"><input type="checkbox" data-c="transit" data-k="${t}" ${S.transit[t] ? 'checked' : ''}><span style="--c:${CATS[t].color}">${CATS[t].label}</span> <small>${places(t).length}</small></label>`;
+      <label>Default hiding zone radius (m) <input type="number" min="50" step="50" data-c="zoneR" value="${S.zoneR}"></label>
+      <h4>Stations that count as hiding zones</h4>
+      <p class="muted small">Radius per type in metres. Leave it empty to use the default.</p><div class="zrows">`;
+    for (const t of TRANSIT) {
+      const own = S.zoneRs && S.zoneRs[t];
+      h += `<div class="zrow"><label class="tog"><input type="checkbox" data-c="transit" data-k="${t}" ${S.transit[t] ? 'checked' : ''}><span style="--c:${CATS[t].color}">${CATS[t].label}</span> <small>${places(t).length}</small></label>
+        <input type="number" min="50" step="50" data-c="zoneRt" data-k="${t}" value="${own || ''}" placeholder="${S.zoneR}" aria-label="${CATS[t].label} radius in metres"></div>`;
+    }
     h += `</div>`;
 
     h += `<h3>Places</h3><p class="muted small">Museums, parks, stations and the rest, loaded from OpenStreetMap. Everyone needs the same list, so share the game link after changing it.</p>
@@ -1074,6 +1083,12 @@ window.App = (() => {
         invalidate(); break;
       }
       case 'zoneR': S.zoneR = Math.max(50, +i.value || 400); invalidate(); break;
+      case 'zoneRt': {
+        S.zoneRs = S.zoneRs || {};
+        const v = Math.round(+i.value);
+        if (v > 0) S.zoneRs[i.dataset.k] = Math.max(50, v); else delete S.zoneRs[i.dataset.k];
+        invalidate(); break;
+      }
       case 'transit': S.transit[i.dataset.k] = i.checked; invalidate(); break;
       case 'placeCat': placeCat = i.value; placeFilter = ''; break;
       case 'pfilter': placeFilter = i.value; renderPlaces(); return;
@@ -1301,7 +1316,7 @@ window.App = (() => {
     let h = '<h4>Stations</h4>';
     if (!on.length) h += '<p class="muted small">None turned on in Setup.</p>';
     for (const t of on) h += box('st:' + t, !V.hide[t], esc(CATS[t].label), CATS[t].color);
-    h += box('zones', V.zones, `Hiding zones (${S.zoneR} m)`);
+    h += box('zones', V.zones, 'Hiding zones');
     if (shading()) {
       h += '<h4>Remaining area</h4>';
       h += box('area', V.area, 'Show remaining area');
