@@ -6,7 +6,7 @@ window.App = (() => {
   const r5 = n => Math.round(n * 1e5) / 1e5;
   const uid = () => Math.random().toString(36).slice(2, 9);
   // Bump on every change so you can see which version a phone is running (Setup tab).
-  const VERSION = '6 (17 Dec 2026)';
+  const VERSION = '7 (17 Dec 2026)';
 
   // ---------- Rules and presets (metric versions of the show's numbers, all editable) ----------
   const SIZES = {
@@ -63,6 +63,10 @@ window.App = (() => {
   let S = load();
   function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
   let role = localStorage.getItem('hs_role');
+  // Per-phone map view choices from the Layers button. Display only: never part of the shared game.
+  const V = { hide: {}, zones: false, area: true, light: true };
+  try { Object.assign(V, JSON.parse(localStorage.getItem('hs_view') || '{}')); } catch (e) { /* keep defaults */ }
+  const saveView = () => localStorage.setItem('hs_view', JSON.stringify(V));
   const isHider = () => role === 'hider';
   const shading = () => role === 'seeker' && S.mode === 'digital';
   const physical = () => S.mode === 'physical';
@@ -325,8 +329,30 @@ window.App = (() => {
         const ctx = cv.getContext('2d');
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, W, H);
+        const vis = this.visible();
+        if (V.zones) {
+          // Hiding zones: one path per colour, filled once so overlaps don't get darker.
+          const rr = S.zoneR / (156543.034 * Math.cos(59.92 * Math.PI / 180) / Math.pow(2, map.getZoom()));
+          const byColor = new Map();
+          for (const p of vis) {
+            if (!p.zone) continue;
+            const d = pr.fromLatLngToDivPixel(new G.LatLng(p.lat, p.lon));
+            const x = d.x - tl.x, y = d.y - tl.y;
+            if (x < -rr || y < -rr || x > W + rr || y > H + rr) continue;
+            if (!byColor.has(p.color)) byColor.set(p.color, []);
+            byColor.get(p.color).push(x, y);
+          }
+          ctx.lineWidth = 1.5;
+          for (const [color, xy] of byColor) {
+            ctx.beginPath();
+            for (let i = 0; i < xy.length; i += 2) { ctx.moveTo(xy[i] + rr, xy[i + 1]); ctx.arc(xy[i], xy[i + 1], rr, 0, 6.2832); }
+            ctx.fillStyle = color; ctx.globalAlpha = 0.13; ctx.fill();
+            ctx.strokeStyle = color; ctx.globalAlpha = 0.7; ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+        }
         ctx.strokeStyle = '#fff';
-        for (const p of this.visible()) {
+        for (const p of vis) {
           const d = pr.fromLatLngToDivPixel(new G.LatLng(p.lat, p.lon));
           const x = d.x - tl.x, y = d.y - tl.y;
           if (x < -10 || y < -10 || x > W + 10 || y > H + 10) continue;
@@ -376,10 +402,20 @@ window.App = (() => {
   }
 
   // Heavy: recompute remaining hiding area (seekers in digital mode only).
+  let areaGeo = null;
+  // Show or hide the remaining area with the chosen shading (no recalculation).
+  function paintArea() {
+    if (!L.mask) return;
+    L.mask.setStyle({ fillColor: '#0b132b', fillOpacity: V.light ? 0.14 : 0.5, strokeWeight: 0, clickable: false, zIndex: 1 });
+    L.zone.setStyle({ fillOpacity: 0, strokeColor: '#e63946', strokeOpacity: 0.95, strokeWeight: V.light ? 4.5 : 2.5, clickable: false, zIndex: 3 });
+    const g = shading() && V.area && areaGeo;
+    setGeo(L.mask, g ? g.mask : null);
+    setGeo(L.zone, g ? g.show : null);
+  }
   function drawArea() {
     if (!shading()) {
-      lastRem = null;
-      setGeo(L.mask, null); setGeo(L.zone, null);
+      lastRem = null; areaGeo = null;
+      paintArea();
       drawOverlays();
       return;
     }
@@ -397,8 +433,8 @@ window.App = (() => {
           show = rem;
           mask = rem ? Geo.diff(Geo.regionBox(D.boundary), rem) : Geo.regionBox(D.boundary);
         }
-        setGeo(L.mask, mask && turf.rewind(mask));
-        setGeo(L.zone, show);
+        areaGeo = { mask: mask && turf.rewind(mask), show };
+        paintArea();
         if (!rem) toast('No area left: check your answers');
       } catch (e) { console.error(e); toast('Map calculation failed: ' + e.message); }
       busy(false);
@@ -434,10 +470,10 @@ window.App = (() => {
     const okSet = poss ? new Set(poss.map(pkey)) : null;
     const pts = [];
     for (const t of TRANSIT) {
-      if (!S.transit[t]) continue;
+      if (!S.transit[t] || V.hide[t]) continue;
       for (const p of places(t)) {
         const ok = !okSet || okSet.has(pkey(p));
-        pts.push({ lat: p.lat, lon: p.lon, name: p.name, sub: CATS[t].label, color: ok ? CATS[t].color : '#9aa0a6', r: t === 'bus' ? 3 : 4.5, minZoom: t === 'bus' ? 13 : 0 });
+        pts.push({ lat: p.lat, lon: p.lon, name: p.name, sub: CATS[t].label, color: ok ? CATS[t].color : '#9aa0a6', r: t === 'bus' ? 3 : 4.5, minZoom: t === 'bus' ? 13 : 0, zone: true });
       }
     }
 
@@ -1157,8 +1193,35 @@ window.App = (() => {
     for (const c of S.t.custom) if (c.end <= now && c.end > now - 5000 && !fired.has(c.id)) { fired.add(c.id); alarm(c.label + ' timer done'); }
   }
 
+  // ---------- Layers menu (map button) ----------
+  function renderLayers() {
+    const on = TRANSIT.filter(t => S.transit[t]);
+    const box = (v, checked, text, color) =>
+      `<label class="tog${color ? '' : ' nodot'}"${color ? ` style="--c:${color}"` : ''}><input type="checkbox" data-v="${v}" ${checked ? 'checked' : ''}><span>${text}</span></label>`;
+    let h = '<h4>Stations</h4>';
+    if (!on.length) h += '<p class="muted small">None turned on in Setup.</p>';
+    for (const t of on) h += box('st:' + t, !V.hide[t], esc(CATS[t].label), CATS[t].color);
+    h += box('zones', V.zones, `Hiding zones (${S.zoneR} m)`);
+    if (shading()) {
+      h += '<h4>Remaining area</h4>';
+      h += box('area', V.area, 'Show remaining area');
+      h += box('light', V.light, 'Light shading, bold outline');
+    }
+    $('#layers').innerHTML = h;
+  }
+  function onLayers(e) {
+    const k = e.target.dataset.v;
+    if (!k) return;
+    if (k.startsWith('st:')) V.hide[k.slice(3)] = !e.target.checked; else V[k] = e.target.checked;
+    saveView();
+    if (k === 'area' || k === 'light') paintArea(); else drawOverlays();
+  }
+
   // ---------- Boot ----------
   function boot() {
+    $('#btnLayers').addEventListener('click', () => { const el = $('#layers'); if (el.hidden) renderLayers(); el.hidden = !el.hidden; });
+    $('#layers').addEventListener('change', onLayers);
+    document.addEventListener('click', e => { if (!e.target.closest('#layers, #btnLayers')) $('#layers').hidden = true; });
     $('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setTab(b.dataset.tab); });
     const panel = $('#panel');
     panel.addEventListener('click', e => {

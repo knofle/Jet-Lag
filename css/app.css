@@ -47,6 +47,15 @@ body[data-phase="Found"] #phase { background: var(--sign); }
   background: var(--paper); border: 2px solid var(--ink); box-shadow: 0 2px 0 var(--ink);
 }
 
+#layers {
+  position: absolute; right: 62px; top: calc(env(safe-area-inset-top) + 66px); z-index: 7;
+  background: var(--paper); border: 2px solid var(--ink); border-radius: 10px; box-shadow: 0 4px 0 var(--ink);
+  padding: 4px 14px 8px; min-width: 220px; max-width: calc(100vw - 80px);
+}
+#layers h4 { margin: 10px 0 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .1em; }
+#layers .tog { margin: 8px 0; }
+.tog.nodot span::before { display: none; }
+#layers[hidden] { display: none; }
 #pickbar {
   position: absolute; left: 10px; right: 10px; bottom: calc(env(safe-area-inset-bottom) + 72px); z-index: 6;
   background: var(--ink); color: var(--paper); border-radius: 10px; padding: 10px 12px; font-weight: 700;
