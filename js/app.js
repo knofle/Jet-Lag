@@ -6,7 +6,7 @@ window.App = (() => {
   const r5 = n => Math.round(n * 1e5) / 1e5;
   const uid = () => Math.random().toString(36).slice(2, 9);
   // Bump on every change so you can see which version a phone is running (Setup tab).
-  const VERSION = '11 (17 Dec 2026)';
+  const VERSION = '12 (17 Dec 2026)';
 
   // ---------- Rules and presets (metric versions of the show's numbers, all editable) ----------
   const SIZES = {
@@ -67,6 +67,10 @@ window.App = (() => {
   const V = { hide: {}, zones: false, area: true, light: true };
   try { Object.assign(V, JSON.parse(localStorage.getItem('hs_view') || '{}')); } catch (e) { /* keep defaults */ }
   const saveView = () => localStorage.setItem('hs_view', JSON.stringify(V));
+  // Light or dark look, per phone. Auto follows the phone's own setting.
+  const theme = () => localStorage.getItem('hs_theme') || 'auto';
+  const applyTheme = () => { document.documentElement.dataset.theme = theme(); };
+  applyTheme();
   const isHider = () => role === 'hider';
   const shading = () => role === 'seeker' && S.mode === 'digital';
   const physical = () => S.mode === 'physical';
@@ -888,7 +892,9 @@ window.App = (() => {
   function renderSetup(el) {
     let h = `<h3>This phone</h3><div class="seg">
         <button data-a="role" data-k="seeker" class="${role === 'seeker' ? 'on' : ''}">Seeker</button>
-        <button data-a="role" data-k="hider" class="${role === 'hider' ? 'on' : ''}">Hider</button></div>`;
+        <button data-a="role" data-k="hider" class="${role === 'hider' ? 'on' : ''}">Hider</button></div>
+      <label>Appearance <select data-c="theme">
+        ${[['auto', 'Auto (follow the phone)'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<option value="${v}" ${theme() === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
     h += `<h3>Game</h3><label>Map mode <select data-c="mode">
         <option value="digital" ${S.mode === 'digital' ? 'selected' : ''}>Digital map: the app shades the map for the seekers</option>
         <option value="physical" ${S.mode === 'physical' ? 'selected' : ''}>Physical map: paper maps, the app only relays answers</option></select></label>`;
@@ -1060,6 +1066,7 @@ window.App = (() => {
       case 'hideMins': S.t.hideMins = Math.max(1, +i.value || 60); save(); break;
       case 'mode': S.mode = i.value; save(); renderTabs(); drawArea(); break;
       case 'drawHelp': S.drawHelp = i.checked; save(); break;
+      case 'theme': localStorage.setItem('hs_theme', i.value); applyTheme(); return;
       case 'size': {
         const z = SIZES[i.value];
         S.size = i.value; S.zoneR = z.zoneR; S.t.hideMins = z.hideMins; save();
