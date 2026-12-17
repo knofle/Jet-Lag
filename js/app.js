@@ -541,9 +541,9 @@ window.App = (() => {
     if (d.type === 'photo') q.text = d.text.trim();
     return q;
   }
-  const pasteHtml = what => `<details class="paste"><summary>Got an ${what} link? Paste it here</summary>
+  const pasteHtml = what => `<details class="paste"><summary>Got ${what}? Paste it here</summary>
       <div class="row"><button data-a="clip">Paste from clipboard</button></div>
-      <textarea id="pasteBox" placeholder="Or paste the link here"></textarea><button data-a="pasteload">Open</button></details>`;
+      <textarea id="pasteBox" placeholder="Or paste the whole message here"></textarea><button data-a="pasteload">Open</button></details>`;
 
   // ---------- Seeker: Ask ----------
   function renderAsk(el) {
@@ -554,7 +554,7 @@ window.App = (() => {
         <div class="row"><button class="primary" data-a="sendq" data-u="${last.uid}">Send to hider</button></div>
         <button data-a="newq">Ask another question</button></div>`;
     } else h += formHtml('Ask this question');
-    h += pasteHtml('answer');
+    h += pasteHtml('an answer from the hider');
     if (physical()) {
       h += `<h3>Answers</h3>`;
       if (!S.q.length) h += `<p class="muted">Nothing asked yet.</p>`;
@@ -619,6 +619,7 @@ window.App = (() => {
       h += `<div class="q" style="--c:${Q.color}"><div class="qh"><b>${esc(qTitle(q))}</b>`;
       if (sentAns === undefined && q.at) h += ` <span class="due" data-due="${dueAt(q)}"></span>`;
       h += `</div>`;
+      h += `<div class="asktext">${esc(askSentence(q))}</div>`;
       if (q.type !== 'photo') h += `<div class="muted small">Seekers: ${esc(seekerPos(q))}</div>`;
       h += `</div>`;
       if (sentAns !== undefined) {
@@ -641,8 +642,8 @@ window.App = (() => {
     } else if (manual) {
       h += `<p class="muted small">Enter the question the seekers asked.</p>` + formHtml('Work out the answer') + `<button data-a="cancelmanual">Cancel</button>`;
     } else {
-      h += `<p>When the seekers send a question link, open it and the answer is worked out from your GPS.</p>`;
-      h += pasteHtml('incoming question').replace('<details class="paste">', '<details class="paste" open>');
+      h += `<p>When the seekers send a question in your chat, copy the whole message and paste it here. The answer is worked out from your GPS.</p>`;
+      h += pasteHtml('a question from the seekers').replace('<details class="paste">', '<details class="paste" open>');
       h += `<button class="primary" data-a="manual">Enter a question by hand</button>`;
       const done = S.q.filter(q => q.ans != null);
       if (done.length) {
@@ -776,7 +777,7 @@ window.App = (() => {
         break;
       }
       case 'newq': lastAsked = null; break;
-      case 'sendq': { const sq = S.q.find(x => x.uid === b.dataset.u); if (sq) sendLink('q', sq, 'Question for the hider'); return; }
+      case 'sendq': { const sq = S.q.find(x => x.uid === b.dataset.u); if (sq) sendText(sq, false, 'Question for the hider'); return; }
       case 'ans': if (q) { q.ans = b.dataset.v === '' ? null : b.dataset.v; save(); drawArea(); } break;
       case 'qhide': if (q) { q.hide = !q.hide; save(); } break;
       case 'qdel': if (q && confirm('Delete question #' + q.id + '?')) { S.q = S.q.filter(x => x !== q); save(); drawArea(); } break;
@@ -792,19 +793,19 @@ window.App = (() => {
         sentAns = ans;
         const out = Object.assign({}, pending, { ans });
         upsertQ(out); save();
-        sendLink('a', out, 'Answer from the hider');
+        sendText(out, true, 'Answer from the hider');
         break;
       }
-      case 'resend': sendLink('a', Object.assign({}, pending, { ans: sentAns }), 'Answer from the hider'); return;
+      case 'resend': sendText(Object.assign({}, pending, { ans: sentAns }), true, 'Answer from the hider'); return;
       case 'drawfor': Deck.drawFor(b.dataset.k, S.size); pending = null; sentAns = undefined; setTab('deck', true); return;
       case 'donepending': case 'droppending':
         if (a === 'droppending' && !confirm('Discard this question without answering?')) return;
         pending = null; sentAns = undefined; override = null; break;
       case 'clip':
-        if (!navigator.clipboard || !navigator.clipboard.readText) { toast('Paste the link into the box instead'); return; }
-        navigator.clipboard.readText().then(t => { if (!handleIncoming(t)) toast('No game link found on the clipboard'); }).catch(() => toast('Paste the link into the box instead'));
+        if (!navigator.clipboard || !navigator.clipboard.readText) { toast('Paste the message into the box instead'); return; }
+        navigator.clipboard.readText().then(t => { if (!handleIncoming(t)) toast('No question or answer found on the clipboard'); }).catch(() => toast('Paste the message into the box instead'));
         return;
-      case 'pasteload': if (!handleIncoming($('#pasteBox').value)) toast('That is not a game link'); return;
+      case 'pasteload': if (!handleIncoming($('#pasteBox').value)) toast('No question or answer found in that text'); return;
       // timers
       case 'hidestart': S.t.hideStart = Date.now(); S.t.seekEnd = null; save(); break;
       case 'found': S.t.seekEnd = Date.now(); save(); break;
@@ -881,14 +882,131 @@ window.App = (() => {
     copy(text + '\n' + url, 'Link copied: paste it in your chat');
   }
   function share() { shareUrl(base() + '#g=' + enc(S), 'Hide and Seek game', 'Our Hide and Seek game:'); }
-  function sendLink(kind, q, title) {
-    const p = {};
-    for (const k of ['uid', 'type', 'o', 'a', 'b', 'r', 'cat', 'text', 'at', 'ans']) if (q[k] !== undefined) p[k] = q[k];
-    const txt = kind === 'q' ? 'Question: ' + qTitle(q) : 'Answer to ' + qTitle(q) + ': ' + ansText(q);
-    shareUrl(base() + '#' + kind + '=' + enc(p), title, txt);
+  // ---------- Readable chat messages for questions and answers ----------
+  // A message is a normal sentence plus one code line the app reads back, e.g.
+  //   Radar: Are you within 2 km of us? We're near Majorstuen.
+  //   HS? radar 2km @59.92971,10.71442 #k3f9a2x
+  // Answers start with HS! and end with "= answer".
+  const TYPE_WORD = { radar: 'radar', thermo: 'thermometer', match: 'matching', measure: 'measuring', tentacle: 'tentacles', photo: 'photo' };
+  const CAT_WORD = { district: 'bydel', coastline: 'coastline', tbane: 't-bane', trikk: 'trikk', train: 'train', bus: 'bus-stop', museum: 'museum', park: 'park', library: 'library', hospital: 'hospital', cinema: 'cinema', golf: 'golf', embassy: 'embassy', peak: 'hilltop', zoo: 'zoo' };
+  const ANS_WORD = { radar: ['hit', 'miss'], thermo: ['hotter', 'colder'], match: ['same', 'different'], measure: ['closer', 'further'], photo: ['sent', 'sent'] };
+  const inv = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [v, k]));
+  const WORD_TYPE = inv(TYPE_WORD), WORD_CAT = inv(CAT_WORD);
+  const llTxt = p => p[0].toFixed(5) + ',' + p[1].toFixed(5);
+  const dTxt = m => m % 1000 === 0 ? (m / 1000) + 'km' : m >= 1000 ? (m / 1000).toFixed(1).replace('.0', '') + 'km' : Math.round(m) + 'm';
+  const nearName = ll => { const n = Geo.nearest(ll, places('tbane').concat(places('trikk'))).p; return n ? 'near ' + n.name : 'at ' + llTxt(ll); };
+  const catPlural = c => ({ district: 'bydeler', coastline: 'coast', tbane: 'T-bane stations', trikk: 'trikk stops', train: 'train stations', bus: 'bus stops', library: 'libraries', embassy: 'embassies or consulates', peak: 'hilltops', zoo: 'zoos or aquariums' }[c] || catLabel(c).toLowerCase() + 's');
+
+  function askSentence(q) {
+    const at = q.o ? ' We\'re ' + nearName(q.o) + '.' : '';
+    const c = q.cat && (q.cat === 'tbane' ? 'T-bane station' : catLabel(q.cat).toLowerCase());
+    switch (q.type) {
+      case 'radar': return 'Radar: Are you within ' + fmtD(q.r) + ' of us?' + at;
+      case 'thermo': return 'Thermometer: We moved ' + fmtD(Geo.dist(q.a, q.b)) + ', from ' + nearName(q.a) + ' to ' + nearName(q.b) + '. Are we hotter or colder?';
+      case 'match': return 'Matching: ' + (q.cat === 'district' ? 'Are you in the same bydel as us?' : 'Is your nearest ' + c + ' the same as ours?') + at;
+      case 'measure': return 'Measuring: ' + (q.cat === 'coastline' ? 'Are you closer to or further from the coast than us?' : 'Compared to us, are you closer to or further from your nearest ' + c + '?') + at;
+      case 'tentacle': return 'Tentacles: Of all the ' + catPlural(q.cat) + ' within ' + fmtD(q.r) + ' of us, which one are you closest to?' + at;
+      case 'photo': return 'Photo: Send us a photo of ' + q.text + '.';
+    }
+    return '';
+  }
+  function tentacleAnsWord(q) {
+    if (q.ans === '__none') return 'out of range';
+    const [name, ll] = q.ans.split('@');
+    const dup = tentCands(q).filter(p => p.name === name).length > 1;
+    return dup ? name + ' (' + ll + ')' : name;
+  }
+  function codeLine(q, withAns) {
+    const parts = [withAns ? 'HS!' : 'HS?', TYPE_WORD[q.type]];
+    if (q.cat) parts.push(CAT_WORD[q.cat]);
+    if (q.r && q.type !== 'thermo') parts.push(dTxt(q.r));
+    if (q.type === 'thermo') parts.push('from ' + llTxt(q.a) + ' to ' + llTxt(q.b) + (q.r ? ' min ' + dTxt(q.r) : ''));
+    if (q.o) parts.push('@' + llTxt(q.o));
+    if (q.type === 'photo') parts.push('"' + q.text.replace(/"/g, "'") + '"');
+    parts.push('#' + q.uid);
+    if (withAns) parts.push('= ' + (q.type === 'tentacle' ? tentacleAnsWord(q) : ANS_WORD[q.type][q.ans === 'yes' ? 0 : 1]));
+    return parts.join(' ');
+  }
+  function messageText(q, withAns) {
+    if (!withAns) return askSentence(q) + '\n' + codeLine(q, false);
+    const where = q.o ? ' (asked ' + nearName(q.o) + ')' : '';
+    return 'Answer to ' + qTitle(q) + where + ': ' + ansText(q) + '.\n' + codeLine(q, true);
+  }
+  function parseCode(text) {
+    const m = String(text || '').match(/HS([?!])\s+([^\n]+)/i);
+    if (!m) return null;
+    let s = m[2].trim();
+    const q = { at: Date.now(), ans: null };
+    let ans = null;
+    if (m[1] === '!') { const a = s.match(/\s=\s*(.+)$/); if (a) { ans = a[1].trim(); s = s.slice(0, a.index); } }
+    const id = s.match(/#([a-z0-9]+)/i); q.uid = id ? id[1] : uid();
+    const txt = s.match(/"([^"]*)"/); if (txt) q.text = txt[1];
+    const num = '(-?\\d+(?:\\.\\d+)?),\\s*(-?\\d+(?:\\.\\d+)?)';
+    const th = s.match(new RegExp('from\\s+' + num + '\\s+to\\s+' + num, 'i'));
+    if (th) { q.a = [+th[1], +th[2]]; q.b = [+th[3], +th[4]]; }
+    const at = s.match(new RegExp('@' + num)); if (at) q.o = [+at[1], +at[2]];
+    const words = s.replace(/"[^"]*"/, '').split(/\s+/);
+    q.type = WORD_TYPE[(words[0] || '').toLowerCase()];
+    if (!q.type) return null;
+    if (WORD_CAT[(words[1] || '').toLowerCase()]) q.cat = WORD_CAT[words[1].toLowerCase()];
+    const ds = [...s.replace(/"[^"]*"/, '').matchAll(/(?:^|\s)(\d+(?:\.\d+)?)(km|m)(?=\s|$)/gi)].map(x => +x[1] * (x[2].toLowerCase() === 'km' ? 1000 : 1));
+    if (ds.length) q.r = ds[ds.length - 1];
+    if (ans != null) {
+      const a = ans.toLowerCase();
+      if (q.type === 'tentacle') {
+        if (a === 'out of range') q.ans = '__none';
+        else {
+          const pm = ans.match(new RegExp('^(.*?)\\s*\\(' + num + '\\)$'));
+          const name = pm ? pm[1] : ans;
+          const c = (q.o && q.r) ? tentCands(q).filter(p => p.name.toLowerCase() === name.toLowerCase()) : [];
+          const hit = pm ? c.find(p => p.lat === +pm[2] && p.lon === +pm[3]) : c[0];
+          q.ans = hit ? pkey(hit) : null;
+        }
+      } else {
+        const w = ANS_WORD[q.type];
+        q.ans = a.startsWith(w[0]) ? 'yes' : a.startsWith(w[1]) ? 'no' : null;
+      }
+      if (q.ans == null) return { kind: '!', q, bad: true };
+    }
+    const okShape = q.type === 'thermo' ? q.a && q.b : q.type === 'photo' ? true : !!q.o;
+    if (!okShape) return null;
+    return { kind: m[1], q };
+  }
+  async function sendText(q, withAns, title) {
+    const text = messageText(q, withAns);
+    if (navigator.share) {
+      try { await navigator.share({ title, text }); return; }
+      catch (e) { if (e.name === 'AbortError') return; }
+    }
+    copy(text, 'Copied: paste it in your chat');
+  }
+
+  function receiveQuestion(obj) {
+    if (!isHider()) {
+      if (!confirm('This is a question for the hider. Switch this phone to hider?')) return;
+      setRole('hider');
+    }
+    pending = obj; pending.ans = null; override = null; sentAns = undefined; manual = false;
+    setTab('answer', true);
+  }
+  function receiveAnswer(obj) {
+    if (isHider()) { toast('That is an answer for the seekers'); return; }
+    const q = upsertQ(obj); save();
+    drawArea();
+    let body = `<div class="bigans">${esc(ansText(q))}</div>`;
+    if (physical() && S.drawHelp) body += `<div class="drawhelp">${esc(helpText(q))}</div>`;
+    if (!physical()) body += `<p class="muted small">The map has been updated.</p>`;
+    dialog('#' + q.id + ' ' + qTitle(q), body);
+    renderPanel();
   }
 
   function handleIncoming(txt) {
+    const code = parseCode(txt);
+    if (code) {
+      if (code.bad) { toast('Could not read the answer in that message'); return true; }
+      if (code.kind === '?') receiveQuestion(code.q); else receiveAnswer(code.q);
+      return true;
+    }
     const m = String(txt || '').match(/#([gqa])=([A-Za-z0-9+\-$]+)/);
     if (!m) return false;
     let obj;
@@ -899,12 +1017,7 @@ window.App = (() => {
       S = upgrade(obj); save(); qCache = {}; zoneCache = {}; pending = null; lastAsked = null;
       toast('Game loaded'); renderTabs(); renderPanel(); drawArea();
     } else if (m[1] === 'q') {
-      if (!isHider()) {
-        if (!confirm('This is a question for the hider. Switch this phone to hider?')) return true;
-        setRole('hider');
-      }
-      pending = obj; pending.ans = null; override = null; sentAns = undefined; manual = false;
-      setTab('answer', true);
+      receiveQuestion(obj);
     } else {
       if (isHider()) { toast('That is an answer link for the seekers'); return true; }
       const q = upsertQ(obj); save();
