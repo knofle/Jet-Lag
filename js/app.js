@@ -6,7 +6,7 @@ window.App = (() => {
   const r5 = n => Math.round(n * 1e5) / 1e5;
   const uid = () => Math.random().toString(36).slice(2, 9);
   // Bump on every change so you can see which version a phone is running (Setup tab).
-  const VERSION = '5 (17 Dec 2026)';
+  const VERSION = '6 (17 Dec 2026)';
 
   // ---------- Rules and presets (metric versions of the show's numbers, all editable) ----------
   const SIZES = {
@@ -645,7 +645,7 @@ window.App = (() => {
       if (!S.q.length) h += `<p class="muted">Nothing asked yet.</p>`;
       for (const q of S.q.slice().reverse()) {
         const Q = QTYPES[q.type];
-        h += `<div class="q" style="--c:${Q.color}"><div class="qh"><b>#${q.id}</b> ${esc(qTitle(q))}`;
+        h += `<div class="q" style="--c:${Q.color}"><div class="qh"><span class="line">${q.id}</span> ${esc(qTitle(q))}`;
         if (q.ans == null) h += ` <span class="due" data-due="${dueAt(q)}"></span>`;
         h += `</div><div class="bigans">${q.ans == null ? '<span class="muted">Waiting for the hider...</span>' : esc(ansText(q))}</div>`;
         if (S.drawHelp && q.ans != null) h += `<div class="drawhelp">${esc(helpText(q))}</div>`;
@@ -682,7 +682,7 @@ window.App = (() => {
     if (!S.q.length) h += `<p class="muted">No questions yet. Use Ask.</p>`;
     for (const q of S.q.slice().reverse()) {
       const Q = QTYPES[q.type];
-      h += `<div class="q" style="--c:${Q.color}"><div class="qh"><b>#${q.id}</b> ${esc(qTitle(q))}`;
+      h += `<div class="q" style="--c:${Q.color}"><div class="qh"><span class="line">${q.id}</span> ${esc(qTitle(q))}`;
       if (q.ans == null) h += ` <span class="due" data-due="${dueAt(q)}"></span>`;
       h += `</div>`;
       if (q.info) h += `<div class="muted small">${esc(q.info)}</div>`;
