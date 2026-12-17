@@ -5,6 +5,8 @@ window.App = (() => {
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const r5 = n => Math.round(n * 1e5) / 1e5;
   const uid = () => Math.random().toString(36).slice(2, 9);
+  // Bump on every change so you can see which version a phone is running (Setup tab).
+  const VERSION = '5 (17 Dec 2026)';
 
   // ---------- Rules and presets (metric versions of the show's numbers, all editable) ----------
   const SIZES = {
@@ -796,6 +798,7 @@ window.App = (() => {
       <input id="gkeyBox" placeholder="Paste Google Maps API key"><div class="row"><button data-a="savekey">Save key and reload</button>${localStorage.getItem('hs_gkey') ? '<button data-a="clearkey">Remove saved key</button>' : ''}</div>`;
 
     h += `<h3>Reset</h3><button class="danger" data-a="newgame">New game (keeps settings and places)</button>
+      <p class="version">App version ${esc(VERSION)}</p>
       <p class="muted small">Map data &copy; OpenStreetMap contributors, fetched ${esc(D.fetched)}.</p>`;
     el.innerHTML = h;
     renderPlaces();

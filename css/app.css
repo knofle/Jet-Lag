@@ -44,6 +44,7 @@ body[data-phase="Found"] #phase { background: #fff; }
 .sendbox > button { width: 100%; }
 .bigans { font-size: 24px; font-weight: 800; margin: 8px 0 2px; }
 .bigans small { font-size: 13px; font-weight: 400; color: #6b7280; }
+.version { margin: 14px 0 0; font-weight: 700; color: #14213d; }
 .asktext { font-size: 16px; margin: 6px 0 4px; }
 .drawhelp { background: #fff8e6; border-left: 4px solid #fca311; border-radius: 8px; padding: 8px 10px; margin-top: 6px; font-size: 14px; }
 .paste { background: #f6f7f9; border-radius: 10px; padding: 4px 10px; }
