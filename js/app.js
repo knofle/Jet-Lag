@@ -6,7 +6,7 @@ window.App = (() => {
   const r5 = n => Math.round(n * 1e5) / 1e5;
   const uid = () => Math.random().toString(36).slice(2, 9);
   // Bump on every change so you can see which version a phone is running (Setup tab).
-  const VERSION = '8 (17 Dec 2026)';
+  const VERSION = '9 (17 Dec 2026)';
 
   // ---------- Rules and presets (metric versions of the show's numbers, all editable) ----------
   const SIZES = {
@@ -332,7 +332,9 @@ window.App = (() => {
         const vis = this.visible();
         if (V.zones) {
           // Hiding zones: one path per colour, filled once so overlaps don't get darker.
-          const rr = S.zoneR / (156543.034 * Math.cos(59.92 * Math.PI / 180) / Math.pow(2, map.getZoom()));
+          // Radius in pixels from the same projection as the dots, so it stays in step during zoom animations.
+          const a = pr.fromLatLngToDivPixel(new G.LatLng(59.92, 10.75)), b = pr.fromLatLngToDivPixel(new G.LatLng(59.92 + S.zoneR / 111320, 10.75));
+          const rr = Math.abs(a.y - b.y);
           const byColor = new Map();
           for (const p of vis) {
             if (!p.zone) continue;
