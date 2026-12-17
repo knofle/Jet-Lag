@@ -6,7 +6,7 @@ window.App = (() => {
   const r5 = n => Math.round(n * 1e5) / 1e5;
   const uid = () => Math.random().toString(36).slice(2, 9);
   // Bump on every change so you can see which version a phone is running (Setup tab).
-  const VERSION = '10 (17 Dec 2026)';
+  const VERSION = '11 (17 Dec 2026)';
 
   // ---------- Rules and presets (metric versions of the show's numbers, all editable) ----------
   const SIZES = {
@@ -272,7 +272,7 @@ window.App = (() => {
     L.mask = mk({ fillColor: '#0b132b', fillOpacity: 0.5, strokeWeight: 0, clickable: false, zIndex: 1 });
     L.border = mk({ fillOpacity: 0, strokeColor: '#333', strokeWeight: 1, strokeOpacity: 0.6, clickable: false, zIndex: 2 });
     L.zone = mk({ fillOpacity: 0, strokeColor: '#e63946', strokeWeight: 2.5, clickable: false, zIndex: 3 });
-    L.q = mk(f => ({ fillColor: f.getProperty('color'), fillOpacity: f.getProperty('fill') || 0.06, strokeColor: f.getProperty('color'), strokeWeight: 2, clickable: false, zIndex: 4 }));
+    L.q = mk(f => ({ fillColor: f.getProperty('color'), fillOpacity: f.getProperty('fill') == null ? 0.06 : f.getProperty('fill'), strokeColor: f.getProperty('color'), strokeWeight: f.getProperty('w') || 2, clickable: false, zIndex: 4 }));
     L.poi = mk({ fillOpacity: 0, strokeColor: '#ffb703', strokeWeight: 2, clickable: false, zIndex: 5 });
     L.pin = mk(f => ({ icon: dot(f.getProperty('color'), 11), label: { text: f.getProperty('label'), color: '#fff', fontWeight: '700', fontSize: '11px' }, zIndex: 8 }));
     L.me = mk({ icon: { path: G.SymbolPath.CIRCLE, scale: 8, fillColor: '#1a73e8', fillOpacity: 1, strokeColor: '#fff', strokeWeight: 2.5 }, clickable: false, zIndex: 9 });
@@ -465,6 +465,63 @@ window.App = (() => {
     return [];
   }
 
+  // ---------- Question history: tap a card to see it on the map ----------
+  let selQ = null;          // uid of the question card tapped
+  const selArea = {};
+  function selected() {
+    if (!selQ || isHider() || (tab !== 'ask' && tab !== 'list')) return null;
+    return S.q.find(q => q.uid === selQ) || null;
+  }
+  // What the answer means on the map, cut to the game area: keep = hider is inside it, else ruled out.
+  function answerArea(q) {
+    const c = qRegion(q);
+    if (!c || !c[1]) return null;
+    const key = q.uid + '|' + q.ans;
+    if (!(key in selArea)) {
+      let g = null;
+      try { g = Geo.intersect(c[1], D.boundary); g = g && turf.simplify(g, { tolerance: 0.00005 }); } catch (e) { console.error(e); }
+      selArea[key] = g;
+    }
+    return selArea[key] ? { g: selArea[key], keep: c[0] === 'and' } : null;
+  }
+  function selectQ(uid) {
+    selQ = selQ === uid ? null : uid;
+    renderPanel(); drawOverlays();
+    const q = selected();
+    if (info) info.close();
+    if (!q || !map) { closeSelBar(); return; }
+    const ar = answerArea(q);
+    const legend = q.ans == null ? '' : ar ? `<br><small>${ar.keep ? 'Green: the hider is somewhere in here' : 'Red: ruled out, the hider is not here'}</small>` : '';
+    const text = `<b>#${q.id} ${esc(qTitle(q))}</b><br>${q.ans == null ? 'Not answered yet' : 'Answer: <b>' + esc(ansText(q)) + '</b>'}${legend}`;
+    const wide = window.innerWidth >= 800;
+    // On a phone the panel would hide most of the map: tuck it away and show a small bar instead.
+    if (!wide) {
+      $('#seltext').innerHTML = text;
+      $('#selbar').hidden = false;
+      $('#sheet').classList.add('collapsed');
+    }
+    // Fit the question (and its answer area) into the visible part of the map.
+    const feats = qShapes(q, '#000', 0).concat(qPins(q, ''));
+    if (ar && ar.keep) feats.push(ar.g);
+    if (feats.length) {
+      const b = turf.bbox(fc(feats));
+      const pad = { top: 90, right: 70, left: wide ? 470 : 20, bottom: wide ? 80 : $('#selbar').offsetHeight + 90 };
+      if (b[2] - b[0] < 0.004 && b[3] - b[1] < 0.002) { b[0] -= 0.006; b[2] += 0.006; b[1] -= 0.003; b[3] += 0.003; }
+      map.fitBounds({ west: b[0], south: b[1], east: b[2], north: b[3] }, pad);
+    }
+    const at = q.type === 'thermo' ? q.b : q.o;
+    if (wide && at && info) {
+      info.setContent(text);
+      info.setPosition({ lat: at[0], lng: at[1] });
+      info.open({ map, shouldFocus: false });
+    }
+  }
+  function closeSelBar() {
+    if ($('#selbar').hidden) return;
+    $('#selbar').hidden = true;
+    $('#sheet').classList.toggle('collapsed', !tab);
+  }
+
   // Light: stations, question shapes, pins, highlighted places.
   function drawOverlays() {
     if (!map) return;
@@ -501,6 +558,14 @@ window.App = (() => {
         if (draft.a) pins.push(ptF(draft.a, { label: 'A', name: 'Start', color: col }));
         if (draft.b) pins.push(ptF(draft.b, { label: 'B', name: 'End', color: col }));
       } else if (draft.o && draft.type !== 'photo') pins.push(ptF(draft.o, { label: 'S', name: 'Seekers', color: col }));
+    }
+    const sq = selected();
+    if (sq) {
+      const col = QTYPES[sq.type].color, sp = qPins(sq, '#' + sq.id + ' ' + QTYPES[sq.type].label + ': ' + ansText(sq));
+      const ar = answerArea(sq);
+      if (ar) qs.push(Object.assign({}, ar.g, { properties: { color: ar.keep ? '#00a651' : '#e5262b', fill: 0.28, w: 1 } }));
+      qs.push(...qShapes(sq, col, 0).map(f => Object.assign(f, { properties: Object.assign(f.properties, { w: 4 }) })));
+      pins.push(...sp);
     }
     setGeo(L.q, fc(qs));
     setGeo(L.pin, fc(pins));
@@ -582,6 +647,9 @@ window.App = (() => {
     $('#sheet').classList.toggle('collapsed', !tab);
   }
   function setTab(t, keepOpen) {
+    const wasBar = !$('#selbar').hidden;
+    closeSelBar();
+    if (wasBar && tab === t) keepOpen = true;   // tapping the tab again brings the panel back
     tab = (tab === t && !keepOpen) ? null : t;
     if (pick) endPick();
     renderTabs(); renderPanel(); drawOverlays();
@@ -684,10 +752,11 @@ window.App = (() => {
     h += pasteHtml('an answer from the hider');
     if (physical()) {
       h += `<h3>Answers</h3>`;
+      if (S.q.length) h += `<p class="muted small">Tap a question to see it and its answer on the map.</p>`;
       if (!S.q.length) h += `<p class="muted">Nothing asked yet.</p>`;
       for (const q of S.q.slice().reverse()) {
         const Q = QTYPES[q.type];
-        h += `<div class="q" style="--c:${Q.color}"><div class="qh"><span class="line">${q.id}</span> ${esc(qTitle(q))}`;
+        h += `<div class="q${selQ === q.uid ? ' sel' : ''}" data-sel="${q.uid}" style="--c:${Q.color}"><div class="qh"><span class="line">${q.id}</span> ${esc(qTitle(q))}`;
         if (q.ans == null) h += ` <span class="due" data-due="${dueAt(q)}"></span>`;
         h += `</div><div class="bigans">${q.ans == null ? '<span class="muted">Waiting for the hider...</span>' : esc(ansText(q))}</div>`;
         if (S.drawHelp && q.ans != null) h += `<div class="drawhelp">${esc(helpText(q))}</div>`;
@@ -724,9 +793,10 @@ window.App = (() => {
     h += `<button data-a="fit">Show</button></div>`;
     if (poss && poss.length && poss.length <= 60) h += `<details><summary>Possible stations</summary><p class="muted">${poss.map(p => esc(p.name)).join(', ')}</p></details>`;
     if (!S.q.length) h += `<p class="muted">No questions yet. Use Ask.</p>`;
+    else h += `<p class="muted small">Tap a question to see it and its answer on the map.</p>`;
     for (const q of S.q.slice().reverse()) {
       const Q = QTYPES[q.type];
-      h += `<div class="q" style="--c:${Q.color}"><div class="qh"><span class="line">${q.id}</span> ${esc(qTitle(q))}`;
+      h += `<div class="q${selQ === q.uid ? ' sel' : ''}" data-sel="${q.uid}" style="--c:${Q.color}"><div class="qh"><span class="line">${q.id}</span> ${esc(qTitle(q))}`;
       if (q.ans == null) h += ` <span class="due" data-due="${dueAt(q)}"></span>`;
       h += `</div>`;
       if (q.info) h += `<div class="muted small">${esc(q.info)}</div>`;
@@ -1252,6 +1322,7 @@ window.App = (() => {
     pop.addEventListener('change', e => { onChange(e); if (e.target.dataset.c === 'placeCat') renderPlacesPop(); });
     pop.addEventListener('input', e => { if (e.target.dataset.c === 'pfilter') onChange(e); });
     $('#placesClose').addEventListener('click', () => openPlaces(false));
+    $('#selBack').addEventListener('click', () => { closeSelBar(); if (info) info.close(); renderPanel(); });
     $('#btnLayers').addEventListener('click', () => { const el = $('#layers'); if (el.hidden) renderLayers(); el.hidden = !el.hidden; });
     $('#layers').addEventListener('change', onLayers);
     document.addEventListener('click', e => { if (!e.target.closest('#layers, #btnLayers')) $('#layers').hidden = true; });
@@ -1259,7 +1330,12 @@ window.App = (() => {
     const panel = $('#panel');
     panel.addEventListener('click', e => {
       const b = e.target.closest('[data-a],[data-d]');
-      if (!b || b.disabled) return;
+      if (!b) {
+        const card = e.target.closest('[data-sel]');
+        if (card && !e.target.closest('input, select, textarea, summary, a')) selectQ(card.dataset.sel);
+        return;
+      }
+      if (b.disabled) return;
       if (b.dataset.d) { Deck.onClick(b, panel, S.size); return; }
       onAction(b);
     });
