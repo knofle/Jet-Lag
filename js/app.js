@@ -6,7 +6,7 @@ window.App = (() => {
   const r5 = n => Math.round(n * 1e5) / 1e5;
   const uid = () => Math.random().toString(36).slice(2, 9);
   // Bump on every change so you can see which version a phone is running (Setup tab).
-  const VERSION = '7 (17 Dec 2026)';
+  const VERSION = '8 (17 Dec 2026)';
 
   // ---------- Rules and presets (metric versions of the show's numbers, all editable) ----------
   const SIZES = {
@@ -506,7 +506,7 @@ window.App = (() => {
     let cat = null;
     if (formOpen && ['match', 'measure', 'tentacle'].includes(draft.type)) cat = draft.cat;
     if (tab === 'answer' && pending && pending.cat) cat = pending.cat;
-    if (tab === 'setup') cat = placeCat;
+    if (placesOpen) cat = placeCat;
     if (cat === 'district') setGeo(L.poi, D.districts);
     else if (cat === 'coastline') setGeo(L.poi, D.coastline);
     else {
@@ -544,8 +544,9 @@ window.App = (() => {
     $('#pickwhat').textContent = 'Tap the map to set ' + label;
     $('#pickbar').hidden = false;
     $('#sheet').classList.add('collapsed');
+    $('#placesPop').hidden = true;
   }
-  function endPick() { pick = null; $('#pickbar').hidden = true; $('#sheet').classList.toggle('collapsed', !tab); }
+  function endPick() { pick = null; $('#pickbar').hidden = true; $('#sheet').classList.toggle('collapsed', !tab); $('#placesPop').hidden = !placesOpen; }
   function finishPick(ll, name) {
     const f = pick.field;
     endPick();
@@ -556,6 +557,7 @@ window.App = (() => {
         save(); drawArea();
       }
     } else draft[f] = ll;
+    if (placesOpen) renderPlacesPop();
     renderPanel(); drawOverlays();
   }
 
@@ -821,10 +823,8 @@ window.App = (() => {
     for (const t of TRANSIT) h += `<label class="tog"><input type="checkbox" data-c="transit" data-k="${t}" ${S.transit[t] ? 'checked' : ''}><span style="--c:${CATS[t].color}">${CATS[t].label}</span> <small>${places(t).length}</small></label>`;
     h += `</div>`;
 
-    h += `<h3>Places</h3><p class="muted small">Loaded from OpenStreetMap. Untick places you do not want to count, or add your own. Everyone needs the same list, so share the game link after changing it.</p>
-      <label>Category <select data-c="placeCat">${Object.keys(CATS).map(c => `<option value="${c}" ${c === placeCat ? 'selected' : ''}>${esc(CATS[c].label)}</option>`).join('')}</select></label>
-      <div class="row"><input data-c="pfilter" placeholder="Filter by name" value="${esc(placeFilter)}"><button data-a="addplace">Add by tapping map</button><button data-a="resetplaces">Reset category</button></div>
-      <div id="plist"></div>`;
+    h += `<h3>Places</h3><p class="muted small">Museums, parks, stations and the rest, loaded from OpenStreetMap. Everyone needs the same list, so share the game link after changing it.</p>
+      <button data-a="places">Edit places</button>`;
 
     h += `<h3>Share</h3><div class="row"><button data-a="share">Share game link</button></div>
       <textarea id="importBox" placeholder="Paste a game link here"></textarea><button data-a="import">Load pasted game</button>
@@ -837,6 +837,22 @@ window.App = (() => {
       <p class="version">App version ${esc(VERSION)}</p>
       <p class="muted small">Map data &copy; OpenStreetMap contributors, fetched ${esc(D.fetched)}.</p>`;
     el.innerHTML = h;
+  }
+
+  // ---------- Places editor (popout over the map, open and close any time) ----------
+  let placesOpen = false;
+  function openPlaces(on) {
+    placesOpen = on;
+    $('#placesPop').hidden = !on;
+    if (on) renderPlacesPop();
+    drawOverlays();
+  }
+  function renderPlacesPop() {
+    $('#placesBody').innerHTML = `<p class="muted small">Untick places you do not want to count, or add your own.</p>
+      <label>Category <select data-c="placeCat">${Object.keys(CATS).map(c => `<option value="${c}" ${c === placeCat ? 'selected' : ''}>${esc(CATS[c].label)}</option>`).join('')}</select></label>
+      <input data-c="pfilter" placeholder="Filter by name" value="${esc(placeFilter)}" style="width:100%">
+      <div class="row"><button data-a="addplace">Add by tapping map</button><button data-a="resetplaces">Reset category</button></div>
+      <div id="plist"></div>`;
     renderPlaces();
   }
   function renderPlaces() {
@@ -940,6 +956,7 @@ window.App = (() => {
       case 'cdel': S.t.custom = S.t.custom.filter(c => c.id !== id); save(); break;
       // setup
       case 'role': setRole(b.dataset.k); setTab('setup'); return;
+      case 'places': openPlaces(true); return;
       case 'addplace': startPick('place', 'a new ' + CATS[placeCat].label.toLowerCase()); return;
       case 'delplace': S.places.add[placeCat] = (S.places.add[placeCat] || []).filter(p => pkey(p) !== b.dataset.k); invalidate(); break;
       case 'resetplaces': if (!confirm('Restore the OpenStreetMap list for ' + CATS[placeCat].label + '?')) return; delete S.places.rm[placeCat]; delete S.places.add[placeCat]; invalidate(); break;
@@ -1219,6 +1236,16 @@ window.App = (() => {
 
   // ---------- Boot ----------
   function boot() {
+    const pop = $('#placesBody');
+    pop.addEventListener('click', e => {
+      const b = e.target.closest('[data-a]');
+      if (!b || b.disabled) return;
+      onAction(b);
+      if (b.dataset.a !== 'addplace') renderPlacesPop();
+    });
+    pop.addEventListener('change', e => { onChange(e); if (e.target.dataset.c === 'placeCat') renderPlacesPop(); });
+    pop.addEventListener('input', e => { if (e.target.dataset.c === 'pfilter') onChange(e); });
+    $('#placesClose').addEventListener('click', () => openPlaces(false));
     $('#btnLayers').addEventListener('click', () => { const el = $('#layers'); if (el.hidden) renderLayers(); el.hidden = !el.hidden; });
     $('#layers').addEventListener('change', onLayers);
     document.addEventListener('click', e => { if (!e.target.closest('#layers, #btnLayers')) $('#layers').hidden = true; });
