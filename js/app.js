@@ -1,9 +1,10 @@
-// Hide and Seek Oslo: main app (map, questions, timers, setup, sharing).
+// Hide and Seek Oslo: main app (map, questions, answers, timers, setup, sharing).
 window.App = (() => {
   const D = window.OSLO_DATA;
   const $ = s => document.querySelector(s);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const r5 = n => Math.round(n * 1e5) / 1e5;
+  const uid = () => Math.random().toString(36).slice(2, 9);
 
   // ---------- Rules and presets (metric versions of the show's numbers, all editable) ----------
   const SIZES = {
@@ -17,7 +18,7 @@ window.App = (() => {
     radar: { label: 'Radar', draw: 2, keep: 1, color: '#06a77d', help: 'Are you within ___ of me?', yes: 'Hit (inside)', no: 'Miss (outside)' },
     thermo: { label: 'Thermometer', draw: 2, keep: 1, color: '#f3722c', help: 'We moved from A to B. Are we hotter or colder?', yes: 'Hotter', no: 'Colder' },
     tentacle: { label: 'Tentacles', draw: 4, keep: 2, color: '#d4a017', help: 'Of all ___ within range of me, which are you closest to?' },
-    photo: { label: 'Photo', draw: 1, keep: 1, color: '#6c757d', help: 'Send us a photo of ___.', yes: 'Received' },
+    photo: { label: 'Photo', draw: 1, keep: 1, color: '#6c757d', help: 'Send us a photo of ___.', yes: 'Photo sent' },
   };
   const TRANSIT = ['tbane', 'trikk', 'train', 'bus'];
   const CATS = {
@@ -35,22 +36,34 @@ window.App = (() => {
   const TENT_CATS = Object.keys(CATS);
 
   // ---------- State ----------
+  // Game state (shared by link). Role is per phone and never shared.
   const KEY = 'hs_game';
   function fresh(size, keep) {
     const z = SIZES[size || 'medium'];
     return {
-      v: 1, size: size || 'medium', zoneR: z.zoneR,
+      v: 1, size: size || 'medium', zoneR: keep ? keep.zoneR : z.zoneR,
+      mode: keep ? keep.mode : 'digital', drawHelp: keep ? keep.drawHelp : false,
       transit: keep ? keep.transit : { tbane: true, trikk: false, train: false, bus: false },
-      q: [], t: { hideStart: null, hideMins: z.hideMins, seekEnd: null, custom: [] },
+      q: [], t: { hideStart: null, hideMins: keep ? keep.t.hideMins : z.hideMins, seekEnd: null, custom: [] },
       places: keep ? keep.places : { rm: {}, add: {} }, seq: 1,
     };
   }
+  function upgrade(s) {
+    if (!s.mode) s.mode = 'digital';
+    if (s.drawHelp == null) s.drawHelp = false;
+    for (const q of s.q) if (!q.uid) q.uid = uid();
+    return s;
+  }
   function load() {
-    try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.v === 1) return s; } catch (e) { }
+    try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.v === 1) return upgrade(s); } catch (e) { }
     return fresh();
   }
   let S = load();
   function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
+  let role = localStorage.getItem('hs_role');
+  const isHider = () => role === 'hider';
+  const shading = () => role === 'seeker' && S.mode === 'digital';
+  const physical = () => S.mode === 'physical';
 
   const pkey = p => p.name + '@' + p.lat + ',' + p.lon;
   function places(cat) {
@@ -75,11 +88,13 @@ window.App = (() => {
     return g;
   }
   const tentCands = q => places(q.cat).filter(p => Geo.dist(q.o, [p.lat, p.lon]) <= q.r);
+  const districtAt = ll => D.districts.features.find(f => Geo.contains(f, ll));
+  const distTo = (ll, cat) => cat === 'coastline' ? { d: Geo.distToLines(ll, D.coastline), p: null } : Geo.nearest(ll, places(cat));
 
   // Returns ['and' | 'not', area] for an answered question, or null.
   function qRegion(q) {
     if (q.ans == null || q.type === 'photo') return null;
-    const key = q.id + '|' + q.ans + '|' + (q.cat ? catKey(q.cat) : '');
+    const key = q.uid + '|' + q.ans + '|' + (q.cat ? catKey(q.cat) : '');
     if (qCache[key] !== undefined) return qCache[key];
     const yes = q.ans === 'yes';
     let r = null;
@@ -89,7 +104,7 @@ window.App = (() => {
         case 'thermo': r = ['and', Geo.halfPlane(q.a, q.b, yes)]; break;
         case 'match': {
           let reg = null;
-          if (q.cat === 'district') reg = D.districts.features.find(f => Geo.contains(f, q.o));
+          if (q.cat === 'district') reg = districtAt(q.o);
           else { const pts = places(q.cat), n = Geo.nearest(q.o, pts); if (n.p) reg = Geo.cellOf(n.p, pts, D.boundary); }
           if (reg) r = [yes ? 'and' : 'not', reg];
           break;
@@ -134,6 +149,81 @@ window.App = (() => {
     const n = Geo.nearest(ll, places('tbane').concat(places('trikk')));
     return n.p ? 'near ' + n.p.name + ' (' + fmtD(n.d) + ')' : ll[0].toFixed(4) + ', ' + ll[1].toFixed(4);
   }
+  function qTitle(q) {
+    switch (q.type) {
+      case 'radar': return 'Radar ' + fmtD(q.r);
+      case 'thermo': return 'Thermometer (' + fmtD(Geo.dist(q.a, q.b)) + ' moved)';
+      case 'match': return 'Matching: ' + catLabel(q.cat);
+      case 'measure': return 'Measuring: ' + catLabel(q.cat);
+      case 'tentacle': return 'Tentacles: ' + catLabel(q.cat) + ' within ' + fmtD(q.r);
+      case 'photo': return 'Photo: ' + q.text;
+    }
+    return QTYPES[q.type].label;
+  }
+  function ansText(q, ans) {
+    if (ans === undefined) ans = q.ans;
+    if (ans == null) return 'Not answered';
+    if (q.type === 'tentacle') return ans === '__none' ? 'Out of range' : ans.split('@')[0];
+    return ans === 'yes' ? QTYPES[q.type].yes : QTYPES[q.type].no;
+  }
+  function seekerPos(q) {
+    if (q.type === 'thermo') return 'A ' + near(q.a) + ', B ' + near(q.b);
+    if (q.type === 'photo') return '';
+    return near(q.o);
+  }
+
+  // Hider side: work out the true answer from the hider's position h.
+  function computeAnswer(q, h) {
+    switch (q.type) {
+      case 'radar': { const d = Geo.dist(h, q.o); return { ans: d <= q.r ? 'yes' : 'no', why: 'You are ' + fmtD(d) + ' from the seekers (radius ' + fmtD(q.r) + ').' }; }
+      case 'thermo': { const da = Geo.dist(h, q.a), db = Geo.dist(h, q.b); return { ans: db < da ? 'yes' : 'no', why: 'You are ' + fmtD(da) + ' from their start and ' + fmtD(db) + ' from where they ended.' }; }
+      case 'match': {
+        if (q.cat === 'district') {
+          const a = districtAt(h), b = districtAt(q.o);
+          return { ans: a && b && a === b ? 'yes' : 'no', why: 'You: ' + (a ? a.properties.name : 'outside Oslo') + '. Seekers: ' + (b ? b.properties.name : 'outside Oslo') + '.' };
+        }
+        const a = Geo.nearest(h, places(q.cat)).p, b = Geo.nearest(q.o, places(q.cat)).p;
+        return { ans: a && b && pkey(a) === pkey(b) ? 'yes' : 'no', why: 'Your nearest: ' + (a ? a.name : 'none') + '. Seekers\' nearest: ' + (b ? b.name : 'none') + '.' };
+      }
+      case 'measure': {
+        const a = distTo(h, q.cat), b = distTo(q.o, q.cat);
+        const nm = x => fmtD(x.d) + (x.p ? ' (' + x.p.name + ')' : '');
+        return { ans: a.d < b.d ? 'yes' : 'no', why: 'You: ' + nm(a) + '. Seekers: ' + nm(b) + '.' };
+      }
+      case 'tentacle': {
+        const d = Geo.dist(h, q.o);
+        if (d > q.r) return { ans: '__none', why: 'You are ' + fmtD(d) + ' from the seekers, outside the ' + fmtD(q.r) + ' range.' };
+        const c = tentCands(q), n = Geo.nearest(h, c).p;
+        return { ans: n ? pkey(n) : '__none', why: n ? 'Closest of the ' + c.length + ' in range: ' + n.name + '.' : 'Nothing of that kind in range.' };
+      }
+      case 'photo': return { ans: null, why: 'Take the photo, send it in your chat, then press Photo sent.' };
+    }
+    return { ans: null, why: '' };
+  }
+
+  // Seeker side, physical maps: what to draw.
+  function helpText(q) {
+    if (q.ans == null) return '';
+    const yes = q.ans === 'yes';
+    switch (q.type) {
+      case 'radar': return 'Draw a ' + fmtD(q.r) + ' circle around where you asked (' + near(q.o) + '). The hider is ' + (yes ? 'inside' : 'outside') + ' it.';
+      case 'thermo': return 'Draw a line halfway between A (' + near(q.a) + ') and B (' + near(q.b) + '), at right angles to your path. The hider is on the ' + (yes ? 'B' : 'A') + ' side.';
+      case 'match': {
+        if (q.cat === 'district') { const f = districtAt(q.o); return 'You were in bydel ' + (f ? f.properties.name : '?') + '. The hider is ' + (yes ? 'in the same bydel.' : 'in a different bydel.'); }
+        const n = Geo.nearest(q.o, places(q.cat)).p;
+        return 'Your nearest ' + catLabel(q.cat).toLowerCase() + ' was ' + (n ? n.name : '?') + '. The hider\'s nearest is ' + (yes ? 'the same one.' : 'a different one.');
+      }
+      case 'measure': {
+        const x = distTo(q.o, q.cat);
+        if (q.cat === 'coastline') return 'You were ' + fmtD(x.d) + ' from the coast. The hider is ' + (yes ? 'closer to' : 'further from') + ' the coast than that.';
+        return 'Your nearest ' + catLabel(q.cat).toLowerCase() + ' was ' + (x.p ? x.p.name : '?') + ', ' + fmtD(x.d) + ' away. Draw ' + fmtD(x.d) + ' circles around every ' + catLabel(q.cat).toLowerCase() + ': the hider is ' + (yes ? 'inside' : 'outside') + ' all of them.';
+      }
+      case 'tentacle':
+        if (q.ans === '__none') return 'The hider is more than ' + fmtD(q.r) + ' from where you asked (' + near(q.o) + ').';
+        return 'The hider is within ' + fmtD(q.r) + ' of where you asked, and closer to ' + q.ans.split('@')[0] + ' than to any other ' + catLabel(q.cat).toLowerCase() + ' in that range.';
+    }
+    return '';
+  }
 
   // ---------- UI helpers ----------
   let toastT;
@@ -143,6 +233,11 @@ window.App = (() => {
     clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 3500);
   }
   function busy(on) { $('#busy').hidden = !on; }
+  function dialog(title, html) {
+    $('#dlgTitle').textContent = title;
+    $('#dlgBody').innerHTML = html;
+    $('#dialog').hidden = false;
+  }
 
   // ---------- Map ----------
   let map = null, info = null, accCircle = null;
@@ -181,6 +276,7 @@ window.App = (() => {
     for (const l of [L.st, L.poi, L.pin]) l.addListener('click', e => onMapClick(e.latLng, e.feature));
     map.addListener('click', e => onMapClick(e.latLng));
     setGeo(L.border, D.boundary);
+    if (me) setGeo(L.me, ptF(me, {}));
   }
   function setGeo(layer, gj) {
     if (!layer) return;
@@ -205,8 +301,14 @@ window.App = (() => {
     }
   }
 
-  // Heavy: recompute remaining hiding area.
+  // Heavy: recompute remaining hiding area (seekers in digital mode only).
   function drawArea() {
+    if (!shading()) {
+      lastRem = null;
+      setGeo(L.mask, null); setGeo(L.zone, null);
+      drawOverlays();
+      return;
+    }
     busy(true);
     setTimeout(() => {
       try {
@@ -230,6 +332,19 @@ window.App = (() => {
     return pts.filter(p => Geo.hits(lastRem, [p.lat, p.lon], S.zoneR));
   }
 
+  function qShapes(q, color, fill) {
+    const out = [];
+    if (q.type === 'radar' || q.type === 'tentacle') out.push(Object.assign(Geo.circle(q.o, q.r), { properties: { color, fill } }));
+    if (q.type === 'thermo') out.push({ type: 'Feature', properties: { color }, geometry: { type: 'LineString', coordinates: [[q.a[1], q.a[0]], [q.b[1], q.b[0]]] } });
+    return out;
+  }
+  function qPins(q, label) {
+    const col = QTYPES[q.type].color;
+    if (q.type === 'thermo') return [ptF(q.a, { label: 'A', name: label + ' start', color: col }), ptF(q.b, { label: 'B', name: label + ' end', color: col })];
+    if (q.o) return [ptF(q.o, { label: q.id ? String(q.id) : 'S', name: label, color: col })];
+    return [];
+  }
+
   // Light: stations, question shapes, pins, highlighted places.
   function drawOverlays() {
     if (!map) return;
@@ -245,36 +360,35 @@ window.App = (() => {
     }
     setGeo(L.st, fc(st));
 
-    const qs = [];
-    for (const q of S.q) {
-      if (q.hide) continue;
-      const color = QTYPES[q.type].color, fill = q.ans == null ? 0.1 : 0.03;
-      if (q.type === 'radar' || q.type === 'tentacle') qs.push(Object.assign(Geo.circle(q.o, q.r), { properties: { color, fill } }));
-      if (q.type === 'thermo') qs.push({ type: 'Feature', properties: { color }, geometry: { type: 'LineString', coordinates: [[q.a[1], q.a[0]], [q.b[1], q.b[0]]] } });
+    const qs = [], pins = [];
+    const formOpen = (tab === 'ask') || (tab === 'answer' && manual && !pending);
+    if (isHider()) {
+      if (tab === 'answer' && pending) {
+        qs.push(...qShapes(pending, QTYPES[pending.type].color, 0.1));
+        pins.push(...qPins(Object.assign({}, pending, { id: 0 }), 'Seekers'));
+        if (draft.h) pins.push(ptF(draft.h, { label: 'H', name: 'Your position (set by hand)', color: '#14213d' }));
+      }
+    } else if (!formOpen) {
+      for (const q of S.q) {
+        if (q.hide) continue;
+        qs.push(...qShapes(q, QTYPES[q.type].color, q.ans == null ? 0.1 : 0.03));
+        pins.push(...qPins(q, '#' + q.id + ' ' + QTYPES[q.type].label));
+      }
     }
-    if (tab === 'ask' && (draft.type === 'radar' || draft.type === 'tentacle') && draft.o && draft.r)
-      qs.push(Object.assign(Geo.circle(draft.o, draft.r), { properties: { color: '#111', fill: 0.05 } }));
-    setGeo(L.q, fc(qs));
-
-    const pins = [];
-    if (tab === 'ask') {
+    if (formOpen) {
       const col = QTYPES[draft.type].color;
+      if ((draft.type === 'radar' || draft.type === 'tentacle') && draft.o && draft.r) qs.push(Object.assign(Geo.circle(draft.o, draft.r), { properties: { color: '#111', fill: 0.05 } }));
       if (draft.type === 'thermo') {
         if (draft.a) pins.push(ptF(draft.a, { label: 'A', name: 'Start', color: col }));
         if (draft.b) pins.push(ptF(draft.b, { label: 'B', name: 'End', color: col }));
-      } else if (draft.o && draft.type !== 'photo') pins.push(ptF(draft.o, { label: 'S', name: 'Seeker position', color: col }));
-    } else {
-      for (const q of S.q) {
-        if (q.hide) continue;
-        const col = QTYPES[q.type].color;
-        if (q.type === 'thermo') { pins.push(ptF(q.a, { label: 'A', name: '#' + q.id + ' start', color: col })); pins.push(ptF(q.b, { label: 'B', name: '#' + q.id + ' end', color: col })); }
-        else if (q.o) pins.push(ptF(q.o, { label: String(q.id), name: '#' + q.id + ' ' + QTYPES[q.type].label, color: col }));
-      }
+      } else if (draft.o && draft.type !== 'photo') pins.push(ptF(draft.o, { label: 'S', name: 'Seekers', color: col }));
     }
+    setGeo(L.q, fc(qs));
     setGeo(L.pin, fc(pins));
 
     let cat = null;
-    if (tab === 'ask' && ['match', 'measure', 'tentacle'].includes(draft.type)) cat = draft.cat;
+    if (formOpen && ['match', 'measure', 'tentacle'].includes(draft.type)) cat = draft.cat;
+    if (tab === 'answer' && pending && pending.cat) cat = pending.cat;
     if (tab === 'setup') cat = placeCat;
     if (cat === 'district') setGeo(L.poi, D.districts);
     else if (cat === 'coastline') setGeo(L.poi, D.coastline);
@@ -294,9 +408,11 @@ window.App = (() => {
     if (gpsStarted || !navigator.geolocation) return;
     gpsStarted = true;
     navigator.geolocation.watchPosition(p => {
+      const first = !me;
       me = [p.coords.latitude, p.coords.longitude]; gpsErr = null;
       setGeo(L.me, ptF(me, {}));
       if (accCircle) { accCircle.setCenter({ lat: me[0], lng: me[1] }); accCircle.setRadius(p.coords.accuracy); }
+      if (first && tab === 'answer' && pending && !draft.h) renderPanel();
     }, e => { gpsErr = e.message; gpsStarted = false; toast('GPS: ' + e.message); }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
   }
 
@@ -322,27 +438,49 @@ window.App = (() => {
     renderPanel(); drawOverlays();
   }
 
-  // ---------- Panels ----------
+  // ---------- Tabs ----------
   let tab = null, placeCat = 'museum', placeFilter = '';
   let draft = { type: 'match', cat: 'museum', r: null };
+  let lastAsked = null;                // seeker: uid of the question just asked
+  let pending = null, override = null, sentAns = undefined, manual = false; // hider: question being answered
 
-  function setTab(t) {
-    tab = tab === t ? null : t;
-    if (pick) endPick();
-    document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  function tabsFor() {
+    if (isHider()) return [['answer', 'Answer'], ['deck', 'Cards'], ['timers', 'Timers'], ['setup', 'Setup']];
+    const t = [['ask', 'Ask']];
+    if (!physical()) t.push(['list', 'Questions']);
+    return t.concat([['timers', 'Timers'], ['setup', 'Setup']]);
+  }
+  function renderTabs() {
+    const list = tabsFor();
+    if (tab && !list.some(t => t[0] === tab)) tab = null;
+    $('#tabs').innerHTML = list.map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? 'on' : ''}">${l}</button>`).join('');
     $('#sheet').classList.toggle('collapsed', !tab);
-    renderPanel(); drawOverlays();
+  }
+  function setTab(t, keepOpen) {
+    tab = (tab === t && !keepOpen) ? null : t;
+    if (pick) endPick();
+    renderTabs(); renderPanel(); drawOverlays();
   }
   function renderPanel() {
     const el = $('#panel');
     if (!tab) { el.innerHTML = ''; return; }
-    ({ ask: renderAsk, list: renderList, timers: renderTimers, deck: e => Deck.render(e, S.size), setup: renderSetup })[tab](el);
+    ({ ask: renderAsk, list: renderList, answer: renderAnswer, timers: renderTimers, deck: e => Deck.render(e, S.size), setup: renderSetup })[tab](el);
   }
 
+  // ---------- Question form (seekers ask; hider can also enter one by hand) ----------
+  function stationOpts() {
+    const on = TRANSIT.filter(t => S.transit[t] && t !== 'bus');
+    const pts = [].concat(...(on.length ? on : ['tbane']).map(places)).sort((a, b) => a.name.localeCompare(b.name, 'nb'));
+    return pts.map(p => `<option value="${p.lat},${p.lon}">${esc(p.name)}</option>`).join('');
+  }
   function pointRow(f, label) {
     const v = draft[f];
-    return `<div class="pt"><div><b>${label}</b><br><span class="muted">${v ? esc(near(v)) : 'not set'}</span></div>
-      <div class="pt-btns"><button data-a="gps" data-f="${f}">My GPS</button><button data-a="tap" data-f="${f}" data-l="${label}">Tap map</button></div></div>`;
+    let state;
+    if (f === 'h') state = v ? near(v) + ' (set by hand)' : me ? 'Live GPS, ' + near(me) : 'Waiting for GPS...';
+    else state = v ? near(v) : 'not set';
+    return `<div class="pt"><div class="pt-top"><b>${label}</b><span class="muted">${esc(state)}</span></div>
+      <div class="pt-btns"><button data-a="gps" data-f="${f}">${f === 'h' ? 'Live GPS' : 'My GPS'}</button><button data-a="tap" data-f="${f}" data-l="${esc(label)}">Tap map</button>
+      <select data-c="ptst" data-f="${f}"><option value="">Station...</option>${stationOpts()}</select></div></div>`;
   }
   function radiusOpts(t) { const z = SIZES[S.size]; return t === 'radar' ? z.radar : t === 'tentacle' ? z.tentacle : z.thermo; }
 
@@ -356,28 +494,28 @@ window.App = (() => {
   function previewText() {
     const d = draft;
     if (!d.o && d.type !== 'thermo') return '';
+    const who = isHider() ? 'Seekers\'' : 'Your';
     switch (d.type) {
       case 'match': {
-        if (d.cat === 'district') { const f = D.districts.features.find(f => Geo.contains(f, d.o)); return f ? 'You are in bydel ' + f.properties.name : 'You are outside Oslo'; }
-        const n = Geo.nearest(d.o, places(d.cat)); return n.p ? 'Your nearest: ' + n.p.name + ' (' + fmtD(n.d) + ')' : 'No places in this category';
+        if (d.cat === 'district') { const f = districtAt(d.o); return f ? who + ' bydel: ' + f.properties.name : 'Outside Oslo'; }
+        const n = Geo.nearest(d.o, places(d.cat)); return n.p ? who + ' nearest: ' + n.p.name + ' (' + fmtD(n.d) + ')' : 'No places in this category';
       }
       case 'measure': {
-        if (d.cat === 'coastline') return 'Your distance to the coast: ' + fmtD(Geo.distToLines(d.o, D.coastline));
-        const n = Geo.nearest(d.o, places(d.cat)); return n.p ? 'Your nearest: ' + n.p.name + ' at ' + fmtD(n.d) : 'No places in this category';
+        const x = distTo(d.o, d.cat); return who + ' distance: ' + fmtD(x.d) + (x.p ? ' to ' + x.p.name : '');
       }
       case 'tentacle': { if (!d.r) return ''; const c = tentCands(d); return c.length + ' ' + catLabel(d.cat).toLowerCase() + '(s) within ' + fmtD(d.r) + (c.length ? ': ' + c.map(p => p.name).join(', ') : ''); }
       case 'thermo': return d.a && d.b ? 'Distance travelled: ' + fmtD(Geo.dist(d.a, d.b)) + (d.r && Geo.dist(d.a, d.b) < d.r ? ' (less than the ' + fmtD(d.r) + ' minimum!)' : '') : '';
       default: return '';
     }
   }
-
-  function renderAsk(el) {
+  function formHtml(btnLabel) {
     const t = draft.type, Q = QTYPES[t];
     if (['radar', 'tentacle', 'thermo'].includes(t) && !draft.r) draft.r = radiusOpts(t)[0];
     let h = `<div class="seg">` + Object.entries(QTYPES).map(([k, q]) => `<button data-a="dtype" data-k="${k}" class="${k === t ? 'on' : ''}" style="--c:${q.color}">${q.label}</button>`).join('') + `</div>`;
     h += `<p class="help">"${esc(Q.help)}"<br><span class="muted">Hider draws ${Q.draw}, keeps ${Q.keep}.</span></p>`;
-    if (t === 'thermo') h += pointRow('a', 'Start (A)') + pointRow('b', 'End (B)');
-    else if (t !== 'photo') h += pointRow('o', 'Seeker position');
+    const who = isHider() ? 'Seekers' : 'Seeker';
+    if (t === 'thermo') h += pointRow('a', who + ' start (A)') + pointRow('b', who + ' end (B)');
+    else if (t !== 'photo') h += pointRow('o', who + ' position');
     if (['radar', 'tentacle', 'thermo'].includes(t)) {
       const opts = radiusOpts(t), custom = !opts.includes(+draft.r);
       h += `<label>${t === 'thermo' ? 'Minimum travel' : 'Radius'} <select data-c="r">${opts.map(r => `<option value="${r}" ${+draft.r === r ? 'selected' : ''}>${fmtD(r)}</option>`).join('')}<option value="custom" ${custom ? 'selected' : ''}>Custom</option></select></label>`;
@@ -391,24 +529,63 @@ window.App = (() => {
     if (t === 'photo') h += `<label>Photo of <input data-c="text" value="${esc(draft.text || '')}" placeholder="e.g. the tallest building you can see"></label>`;
     const pv = previewText();
     if (pv) h += `<p class="preview">${esc(pv)}</p>`;
-    h += `<button class="primary" data-a="add" ${draftReady() ? '' : 'disabled'}>Ask this question</button>`;
-    el.innerHTML = h;
+    h += `<button class="primary" data-a="add" ${draftReady() ? '' : 'disabled'}>${btnLabel}</button>`;
+    return h;
   }
+  function buildQ() {
+    const d = draft, q = { uid: uid(), type: d.type, at: Date.now(), ans: null };
+    if (d.type === 'thermo') { q.a = d.a; q.b = d.b; q.r = +d.r; }
+    else if (d.type !== 'photo') q.o = d.o;
+    if (d.type === 'radar' || d.type === 'tentacle') q.r = +d.r;
+    if (['match', 'measure', 'tentacle'].includes(d.type)) q.cat = d.cat;
+    if (d.type === 'photo') q.text = d.text.trim();
+    return q;
+  }
+  const pasteHtml = what => `<details class="paste"><summary>Got an ${what} link? Paste it here</summary>
+      <div class="row"><button data-a="clip">Paste from clipboard</button></div>
+      <textarea id="pasteBox" placeholder="Or paste the link here"></textarea><button data-a="pasteload">Open</button></details>`;
 
-  function qTitle(q) {
-    const Q = QTYPES[q.type];
-    switch (q.type) {
-      case 'radar': return 'Radar ' + fmtD(q.r);
-      case 'thermo': return 'Thermometer (' + fmtD(Geo.dist(q.a, q.b)) + ' moved)';
-      case 'match': return 'Matching: ' + catLabel(q.cat);
-      case 'measure': return 'Measuring: ' + catLabel(q.cat);
-      case 'tentacle': return 'Tentacles: ' + catLabel(q.cat) + ' within ' + fmtD(q.r);
-      case 'photo': return 'Photo: ' + q.text;
+  // ---------- Seeker: Ask ----------
+  function renderAsk(el) {
+    let h = '';
+    const last = lastAsked && S.q.find(q => q.uid === lastAsked);
+    if (last && last.ans == null) {
+      h += `<div class="sendbox"><b>Question #${last.id} is ready.</b> Send it to the hider:
+        <div class="row"><button class="primary" data-a="sendq" data-u="${last.uid}">Send to hider</button></div>
+        <button data-a="newq">Ask another question</button></div>`;
+    } else h += formHtml('Ask this question');
+    h += pasteHtml('answer');
+    if (physical()) {
+      h += `<h3>Answers</h3>`;
+      if (!S.q.length) h += `<p class="muted">Nothing asked yet.</p>`;
+      for (const q of S.q.slice().reverse()) {
+        const Q = QTYPES[q.type];
+        h += `<div class="q" style="--c:${Q.color}"><div class="qh"><b>#${q.id}</b> ${esc(qTitle(q))}`;
+        if (q.ans == null) h += ` <span class="due" data-due="${dueAt(q)}"></span>`;
+        h += `</div><div class="bigans">${q.ans == null ? '<span class="muted">Waiting for the hider...</span>' : esc(ansText(q))}</div>`;
+        if (S.drawHelp && q.ans != null) h += `<div class="drawhelp">${esc(helpText(q))}</div>`;
+        if (q.ans == null) h += `<div class="qtools"><button data-a="sendq" data-u="${q.uid}">Send again</button><button data-a="qdel" data-id="${q.id}" class="danger">Delete</button></div>`;
+        h += `</div>`;
+      }
     }
-    return Q.label;
+    el.innerHTML = h;
+    tick();
   }
-  function dueAt(q) { const z = SIZES[S.size]; return q.at + (q.type === 'photo' ? z.photoMins : z.answerMins) * 60000; }
 
+  // ---------- Seeker: Questions (digital map) ----------
+  function dueAt(q) { const z = SIZES[S.size]; return q.at + (q.type === 'photo' ? z.photoMins : z.answerMins) * 60000; }
+  function ansButtons(q, cur, act, idAttr) {
+    const Q = QTYPES[q.type];
+    let h = '';
+    if (q.type === 'tentacle') {
+      for (const p of tentCands(q)) h += `<button data-a="${act}" ${idAttr} data-v="${esc(pkey(p))}" class="${cur === pkey(p) ? 'on' : ''}">${esc(p.name)}</button>`;
+      h += `<button data-a="${act}" ${idAttr} data-v="__none" class="${cur === '__none' ? 'on' : ''}">Out of range</button>`;
+    } else {
+      h += `<button data-a="${act}" ${idAttr} data-v="yes" class="${cur === 'yes' ? 'on' : ''}">${Q.yes}</button>`;
+      if (Q.no) h += `<button data-a="${act}" ${idAttr} data-v="no" class="${cur === 'no' ? 'on' : ''}">${Q.no}</button>`;
+    }
+    return h;
+  }
   function renderList(el) {
     let h = '';
     const area = Geo.area(lastRem) / 1e6;
@@ -424,15 +601,9 @@ window.App = (() => {
       if (q.ans == null) h += ` <span class="due" data-due="${dueAt(q)}"></span>`;
       h += `</div>`;
       if (q.info) h += `<div class="muted small">${esc(q.info)}</div>`;
-      h += `<div class="ans">`;
-      if (q.type === 'tentacle') {
-        for (const p of tentCands(q)) h += `<button data-a="ans" data-id="${q.id}" data-v="${esc(pkey(p))}" class="${q.ans === pkey(p) ? 'on' : ''}">${esc(p.name)}</button>`;
-        h += `<button data-a="ans" data-id="${q.id}" data-v="__none" class="${q.ans === '__none' ? 'on' : ''}">Out of range</button>`;
-      } else {
-        h += `<button data-a="ans" data-id="${q.id}" data-v="yes" class="${q.ans === 'yes' ? 'on' : ''}">${Q.yes}</button>`;
-        if (Q.no) h += `<button data-a="ans" data-id="${q.id}" data-v="no" class="${q.ans === 'no' ? 'on' : ''}">${Q.no}</button>`;
-      }
-      h += `</div><div class="qtools"><button data-a="qhide" data-id="${q.id}">${q.hide ? 'Show on map' : 'Hide on map'}</button>`;
+      h += `<div class="ans">${ansButtons(q, q.ans, 'ans', `data-id="${q.id}"`)}</div><div class="qtools">`;
+      if (q.ans == null) h += `<button data-a="sendq" data-u="${q.uid}">Send to hider</button>`;
+      h += `<button data-a="qhide" data-id="${q.id}">${q.hide ? 'Show on map' : 'Hide on map'}</button>`;
       if (q.ans != null) h += `<button data-a="ans" data-id="${q.id}" data-v="">Clear answer</button>`;
       h += `<button data-a="qdel" data-id="${q.id}" class="danger">Delete</button></div></div>`;
     }
@@ -440,6 +611,50 @@ window.App = (() => {
     tick();
   }
 
+  // ---------- Hider: Answer ----------
+  function renderAnswer(el) {
+    let h = '';
+    if (pending) {
+      const q = pending, Q = QTYPES[q.type], hp = draft.h || me;
+      h += `<div class="q" style="--c:${Q.color}"><div class="qh"><b>${esc(qTitle(q))}</b>`;
+      if (sentAns === undefined && q.at) h += ` <span class="due" data-due="${dueAt(q)}"></span>`;
+      h += `</div>`;
+      if (q.type !== 'photo') h += `<div class="muted small">Seekers: ${esc(seekerPos(q))}</div>`;
+      h += `</div>`;
+      if (sentAns !== undefined) {
+        h += `<div class="bigans">Sent: ${esc(ansText(q, sentAns))}</div>
+          <div class="row"><button data-a="resend">Send again</button></div>
+          <button class="primary" data-a="drawfor" data-k="${q.type}">Draw cards (draw ${Q.draw}, keep ${Q.keep})</button>
+          <button data-a="donepending">Done</button>`;
+      } else {
+        if (q.type !== 'photo') h += pointRow('h', 'Your position');
+        const res = q.type === 'photo' ? computeAnswer(q, null) : hp ? computeAnswer(q, hp) : null;
+        const ans = override !== null ? override : res ? res.ans : null;
+        if (res) {
+          h += `<div class="bigans">${ans == null ? '<span class="muted">Choose below</span>' : esc(ansText(q, ans))}${override !== null && res.ans !== null && override !== res.ans ? ' <small>(changed by you)</small>' : ''}</div>
+            <p class="muted small">${esc(res.why)}</p>`;
+        } else h += `<p class="muted">Waiting for your GPS. You can also set your position with Tap map or Station.</p>`;
+        h += `<p class="small muted">Change the answer (for example after a Veto or Randomize card):</p><div class="ans">${ansButtons(q, ans, 'override', '')}</div>
+          <button class="primary" data-a="sendans" ${ans == null ? 'disabled' : ''}>Send answer to seekers</button>
+          <button class="danger" data-a="droppending">Discard question</button>`;
+      }
+    } else if (manual) {
+      h += `<p class="muted small">Enter the question the seekers asked.</p>` + formHtml('Work out the answer') + `<button data-a="cancelmanual">Cancel</button>`;
+    } else {
+      h += `<p>When the seekers send a question link, open it and the answer is worked out from your GPS.</p>`;
+      h += pasteHtml('incoming question').replace('<details class="paste">', '<details class="paste" open>');
+      h += `<button class="primary" data-a="manual">Enter a question by hand</button>`;
+      const done = S.q.filter(q => q.ans != null);
+      if (done.length) {
+        h += `<h3>Answered</h3>`;
+        for (const q of done.slice().reverse()) h += `<div class="row timerrow"><span>${esc(qTitle(q))}</span><b>${esc(ansText(q))}</b></div>`;
+      }
+    }
+    el.innerHTML = h;
+    tick();
+  }
+
+  // ---------- Timers ----------
   function renderTimers(el) {
     const t = S.t;
     let h = `<h3>Round</h3>`;
@@ -450,16 +665,17 @@ window.App = (() => {
       h += `<div class="bigclock"><span id="phase2"></span> <b id="clock2"></b></div>`;
       if (!t.seekEnd) { if (phaseInfo()[0] === 'Seeking') h += `<button class="primary" data-a="found">Hider found!</button>`; }
       else {
-        const bonus = Deck.bonusMins();
-        h += `<p>Seek time ${fmtT(t.seekEnd - t.hideStart - t.hideMins * 60000)}${bonus ? ` + ${bonus} min time bonus in this phone's hand = <b>${fmtT(t.seekEnd - t.hideStart - t.hideMins * 60000 + bonus * 60000)}</b>` : ''}</p>
+        const bonus = isHider() ? Deck.bonusMins() : 0;
+        h += `<p>Seek time ${fmtT(t.seekEnd - t.hideStart - t.hideMins * 60000)}${bonus ? ` + ${bonus} min time bonus in your hand = <b>${fmtT(t.seekEnd - t.hideStart - t.hideMins * 60000 + bonus * 60000)}</b>` : ''}</p>
           <button data-a="unfound">Undo found</button>`;
       }
       h += `<button class="danger" data-a="treset">Reset round timer</button>`;
     }
+    h += `<p class="muted small">Timers run on each phone separately. Start them on all phones, or share the game link after starting.</p>`;
     h += `<h3>Other timers</h3><p class="muted small">For curses, rests, anything.</p>`;
     for (const c of t.custom) h += `<div class="row timerrow"><span>${esc(c.label)}</span><b data-due="${c.end}"></b><button data-a="cdel" data-id="${c.id}">Remove</button></div>`;
     h += `<div class="row"><input id="ctLabel" placeholder="Label" value="Curse"><input id="ctMins" type="number" min="1" value="10" style="width:5em"><button data-a="cadd">Add</button></div>`;
-    const open = S.q.filter(q => q.ans == null);
+    const open = isHider() ? [] : S.q.filter(q => q.ans == null);
     if (open.length) {
       h += `<h3>Waiting for answers</h3>`;
       for (const q of open) h += `<div class="row timerrow"><span>#${q.id} ${esc(QTYPES[q.type].label)}</span><b data-due="${dueAt(q)}"></b></div>`;
@@ -468,21 +684,29 @@ window.App = (() => {
     tick();
   }
 
+  // ---------- Setup ----------
   function renderSetup(el) {
-    let h = `<h3>Game</h3><label>Game size <select data-c="size">${Object.entries(SIZES).map(([k, z]) => `<option value="${k}" ${k === S.size ? 'selected' : ''}>${z.label}</option>`).join('')}</select></label>
+    let h = `<h3>This phone</h3><div class="seg">
+        <button data-a="role" data-k="seeker" class="${role === 'seeker' ? 'on' : ''}">Seeker</button>
+        <button data-a="role" data-k="hider" class="${role === 'hider' ? 'on' : ''}">Hider</button></div>`;
+    h += `<h3>Game</h3><label>Map mode <select data-c="mode">
+        <option value="digital" ${S.mode === 'digital' ? 'selected' : ''}>Digital map: the app shades the map for the seekers</option>
+        <option value="physical" ${S.mode === 'physical' ? 'selected' : ''}>Physical map: paper maps, the app only relays answers</option></select></label>`;
+    if (physical()) h += `<label class="tog"><input type="checkbox" data-c="drawHelp" ${S.drawHelp ? 'checked' : ''}> Show drawing help with each answer</label>`;
+    h += `<label>Game size <select data-c="size">${Object.entries(SIZES).map(([k, z]) => `<option value="${k}" ${k === S.size ? 'selected' : ''}>${z.label}</option>`).join('')}</select></label>
       <label>Hiding zone radius around each station (m) <input type="number" min="50" step="50" data-c="zoneR" value="${S.zoneR}"></label>
       <h4>Stations that count as hiding zones</h4><div class="toggles">`;
     for (const t of TRANSIT) h += `<label class="tog"><input type="checkbox" data-c="transit" data-k="${t}" ${S.transit[t] ? 'checked' : ''}><span style="--c:${CATS[t].color}">${CATS[t].label}</span> <small>${places(t).length}</small></label>`;
     h += `</div>`;
 
-    h += `<h3>Places</h3><p class="muted small">Loaded from OpenStreetMap. Untick places you do not want to count, or add your own.</p>
+    h += `<h3>Places</h3><p class="muted small">Loaded from OpenStreetMap. Untick places you do not want to count, or add your own. Everyone needs the same list, so share the game link after changing it.</p>
       <label>Category <select data-c="placeCat">${Object.keys(CATS).map(c => `<option value="${c}" ${c === placeCat ? 'selected' : ''}>${esc(CATS[c].label)}</option>`).join('')}</select></label>
       <div class="row"><input data-c="pfilter" placeholder="Filter by name" value="${esc(placeFilter)}"><button data-a="addplace">Add by tapping map</button><button data-a="resetplaces">Reset category</button></div>
       <div id="plist"></div>`;
 
-    h += `<h3>Share</h3><div class="row"><button data-a="share">Share game link</button><button data-a="copycode">Copy code</button></div>
-      <textarea id="importBox" placeholder="Paste a share link or code here"></textarea><button data-a="import">Load pasted game</button>
-      <p class="muted small">Sharing sends the whole game (questions, answers, timers, places). Loading replaces the game on this phone. The hider's cards are never shared.</p>`;
+    h += `<h3>Share</h3><div class="row"><button data-a="share">Share game link</button></div>
+      <textarea id="importBox" placeholder="Paste a game link here"></textarea><button data-a="import">Load pasted game</button>
+      <p class="muted small">Sharing sends the game settings, places, questions and timers. Loading replaces the game on this phone. The hider's cards are never shared.</p>`;
 
     h += `<h3>Google Maps</h3><p class="muted small">${gkey() ? 'An API key is set.' : 'No API key set: the map runs in limited development mode.'}</p>
       <input id="gkeyBox" placeholder="Paste Google Maps API key"><div class="row"><button data-a="savekey">Save key and reload</button>${localStorage.getItem('hs_gkey') ? '<button data-a="clearkey">Remove saved key</button>' : ''}</div>`;
@@ -512,6 +736,19 @@ window.App = (() => {
 
   // ---------- Actions ----------
   function invalidate() { qCache = {}; save(); drawArea(); }
+  function setRole(r) {
+    role = r; localStorage.setItem('hs_role', r);
+    $('#rolepick').hidden = true;
+    tab = null; renderTabs(); renderPanel(); drawArea();
+  }
+  function upsertQ(q) {
+    const ex = S.q.find(x => x.uid === q.uid);
+    if (ex) { ex.ans = q.ans; return ex; }
+    const nq = Object.assign({}, q, { id: S.seq++ });
+    delete nq.hide;
+    S.q.push(nq);
+    return nq;
+  }
 
   function onAction(b) {
     const a = b.dataset.a, id = +b.dataset.id;
@@ -519,28 +756,56 @@ window.App = (() => {
     switch (a) {
       case 'dtype': draft.type = b.dataset.k; draft.r = null; break;
       case 'gps':
+        if (b.dataset.f === 'h') { draft.h = null; startGps(); break; }
         startGps();
         if (!me) { toast(gpsErr ? 'GPS: ' + gpsErr : 'Waiting for GPS fix, try again in a moment'); return; }
         draft[b.dataset.f] = me.slice(); break;
       case 'tap': startPick(b.dataset.f, b.dataset.l.toLowerCase()); return;
       case 'add': {
-        const d = draft, nq = { id: S.seq++, type: d.type, at: Date.now(), ans: null };
-        if (d.type === 'thermo') { nq.a = d.a; nq.b = d.b; nq.r = +d.r; }
-        else if (d.type !== 'photo') nq.o = d.o;
-        if (d.type === 'radar' || d.type === 'tentacle') nq.r = +d.r;
-        if (['match', 'measure', 'tentacle'].includes(d.type)) nq.cat = d.cat;
-        if (d.type === 'photo') nq.text = d.text.trim();
+        const nq = buildQ();
         nq.info = previewText();
-        S.q.push(nq); save();
-        draft = { type: d.type, cat: d.cat, r: d.r };
-        toast('Question #' + nq.id + ' added. Enter the answer under Questions.');
-        setTab('list');
-        return;
+        const keep = { type: draft.type, cat: draft.cat, r: draft.r };
+        if (isHider()) {
+          pending = nq; override = null; sentAns = undefined; manual = false;
+          draft = Object.assign(keep, { h: draft.h });
+          break;
+        }
+        const added = upsertQ(nq); save();
+        draft = keep;
+        lastAsked = added.uid;
+        break;
       }
+      case 'newq': lastAsked = null; break;
+      case 'sendq': { const sq = S.q.find(x => x.uid === b.dataset.u); if (sq) sendLink('q', sq, 'Question for the hider'); return; }
       case 'ans': if (q) { q.ans = b.dataset.v === '' ? null : b.dataset.v; save(); drawArea(); } break;
       case 'qhide': if (q) { q.hide = !q.hide; save(); } break;
       case 'qdel': if (q && confirm('Delete question #' + q.id + '?')) { S.q = S.q.filter(x => x !== q); save(); drawArea(); } break;
       case 'fit': fitRemaining(); setTab(tab); return;
+      // hider
+      case 'manual': manual = true; draft.o = draft.a = draft.b = null; break;
+      case 'cancelmanual': manual = false; break;
+      case 'override': override = b.dataset.v; break;
+      case 'sendans': {
+        const res = pending.type === 'photo' ? { ans: null } : (draft.h || me) ? computeAnswer(pending, draft.h || me) : { ans: null };
+        const ans = override !== null ? override : res.ans;
+        if (ans == null) return;
+        sentAns = ans;
+        const out = Object.assign({}, pending, { ans });
+        upsertQ(out); save();
+        sendLink('a', out, 'Answer from the hider');
+        break;
+      }
+      case 'resend': sendLink('a', Object.assign({}, pending, { ans: sentAns }), 'Answer from the hider'); return;
+      case 'drawfor': Deck.drawFor(b.dataset.k, S.size); pending = null; sentAns = undefined; setTab('deck', true); return;
+      case 'donepending': case 'droppending':
+        if (a === 'droppending' && !confirm('Discard this question without answering?')) return;
+        pending = null; sentAns = undefined; override = null; break;
+      case 'clip':
+        if (!navigator.clipboard || !navigator.clipboard.readText) { toast('Paste the link into the box instead'); return; }
+        navigator.clipboard.readText().then(t => { if (!handleIncoming(t)) toast('No game link found on the clipboard'); }).catch(() => toast('Paste the link into the box instead'));
+        return;
+      case 'pasteload': if (!handleIncoming($('#pasteBox').value)) toast('That is not a game link'); return;
+      // timers
       case 'hidestart': S.t.hideStart = Date.now(); S.t.seekEnd = null; save(); break;
       case 'found': S.t.seekEnd = Date.now(); save(); break;
       case 'unfound': S.t.seekEnd = null; save(); break;
@@ -550,17 +815,18 @@ window.App = (() => {
         S.t.custom.push({ id: Date.now(), label, end: Date.now() + mins * 60000 }); save(); break;
       }
       case 'cdel': S.t.custom = S.t.custom.filter(c => c.id !== id); save(); break;
+      // setup
+      case 'role': setRole(b.dataset.k); setTab('setup'); return;
       case 'addplace': startPick('place', 'a new ' + CATS[placeCat].label.toLowerCase()); return;
       case 'delplace': S.places.add[placeCat] = (S.places.add[placeCat] || []).filter(p => pkey(p) !== b.dataset.k); invalidate(); break;
       case 'resetplaces': if (!confirm('Restore the OpenStreetMap list for ' + CATS[placeCat].label + '?')) return; delete S.places.rm[placeCat]; delete S.places.add[placeCat]; invalidate(); break;
       case 'share': share(); return;
-      case 'copycode': copy(shareCode(), 'Game code copied'); return;
-      case 'import': try { importCode($('#importBox').value); } catch (e) { toast('That code did not work'); } return;
+      case 'import': if (!handleIncoming($('#importBox').value)) toast('That is not a game link'); return;
       case 'savekey': { const k = $('#gkeyBox').value.trim(); if (!k) return; localStorage.setItem('hs_gkey', k); location.reload(); return; }
       case 'clearkey': localStorage.removeItem('hs_gkey'); location.reload(); return;
       case 'newgame':
         if (!confirm('Start a new game? Questions and timers are cleared on this phone.')) return;
-        S = fresh(S.size, S); invalidate(); break;
+        S = fresh(S.size, S); pending = null; lastAsked = null; invalidate(); break;
       default: return;
     }
     renderPanel(); drawOverlays();
@@ -573,8 +839,11 @@ window.App = (() => {
       case 'r': if (i.value === 'custom') draft.r = draft.r || 1000; else draft.r = +i.value; break;
       case 'rkm': draft.r = Math.max(50, Math.round(+i.value * 1000)) || 1000; break;
       case 'cat': draft.cat = i.value; break;
+      case 'ptst': if (!i.value) return; draft[i.dataset.f] = i.value.split(',').map(Number); break;
       case 'text': { draft.text = i.value; const btn = document.querySelector('[data-a="add"]'); if (btn) btn.disabled = !draftReady(); return; }
       case 'hideMins': S.t.hideMins = Math.max(1, +i.value || 60); save(); break;
+      case 'mode': S.mode = i.value; save(); renderTabs(); drawArea(); break;
+      case 'drawHelp': S.drawHelp = i.checked; save(); break;
       case 'size': {
         const z = SIZES[i.value];
         S.size = i.value; S.zoneR = z.zoneR; S.t.hideMins = z.hideMins; save();
@@ -597,29 +866,62 @@ window.App = (() => {
     renderPanel(); drawOverlays();
   }
 
-  // ---------- Sharing ----------
-  const shareCode = () => LZString.compressToEncodedURIComponent(JSON.stringify(S));
-  const shareLink = () => location.href.split('#')[0] + '#g=' + shareCode();
+  // ---------- Links: #g= game, #q= question (to hider), #a= answer (to seekers) ----------
+  const enc = obj => LZString.compressToEncodedURIComponent(JSON.stringify(obj));
+  const base = () => location.href.split('#')[0];
   async function copy(text, msg) {
     try { await navigator.clipboard.writeText(text); toast(msg); }
     catch (e) { prompt('Copy this:', text); }
   }
-  async function share() {
-    const url = shareLink();
+  async function shareUrl(url, title, text) {
     if (navigator.share) {
-      try { await navigator.share({ title: 'Hide and Seek game', url }); return; }
+      try { await navigator.share({ title, text, url }); return; }
       catch (e) { if (e.name === 'AbortError') return; }
     }
-    copy(url, 'Share link copied');
+    copy(text + '\n' + url, 'Link copied: paste it in your chat');
   }
-  function importCode(txt) {
-    const m = String(txt).match(/#g=([^\s#]+)/);
-    const code = (m ? m[1] : String(txt)).trim();
-    const s = JSON.parse(LZString.decompressFromEncodedURIComponent(code));
-    if (!s || s.v !== 1) throw new Error('bad code');
-    S = s; save(); qCache = {}; zoneCache = {};
-    toast('Game loaded');
-    renderPanel(); drawArea();
+  function share() { shareUrl(base() + '#g=' + enc(S), 'Hide and Seek game', 'Our Hide and Seek game:'); }
+  function sendLink(kind, q, title) {
+    const p = {};
+    for (const k of ['uid', 'type', 'o', 'a', 'b', 'r', 'cat', 'text', 'at', 'ans']) if (q[k] !== undefined) p[k] = q[k];
+    const txt = kind === 'q' ? 'Question: ' + qTitle(q) : 'Answer to ' + qTitle(q) + ': ' + ansText(q);
+    shareUrl(base() + '#' + kind + '=' + enc(p), title, txt);
+  }
+
+  function handleIncoming(txt) {
+    const m = String(txt || '').match(/#([gqa])=([A-Za-z0-9+\-$]+)/);
+    if (!m) return false;
+    let obj;
+    try { obj = JSON.parse(LZString.decompressFromEncodedURIComponent(m[2])); } catch (e) { obj = null; }
+    if (!obj) { toast('That link is broken or cut off'); return true; }
+    if (m[1] === 'g') {
+      if (!obj.v || !confirm('Load the shared game? It replaces the game on this phone.')) return true;
+      S = upgrade(obj); save(); qCache = {}; zoneCache = {}; pending = null; lastAsked = null;
+      toast('Game loaded'); renderTabs(); renderPanel(); drawArea();
+    } else if (m[1] === 'q') {
+      if (!isHider()) {
+        if (!confirm('This is a question for the hider. Switch this phone to hider?')) return true;
+        setRole('hider');
+      }
+      pending = obj; pending.ans = null; override = null; sentAns = undefined; manual = false;
+      setTab('answer', true);
+    } else {
+      if (isHider()) { toast('That is an answer link for the seekers'); return true; }
+      const q = upsertQ(obj); save();
+      drawArea();
+      let body = `<div class="bigans">${esc(ansText(q))}</div>`;
+      if (physical() && S.drawHelp) body += `<div class="drawhelp">${esc(helpText(q))}</div>`;
+      if (!physical()) body += `<p class="muted small">The map has been updated.</p>`;
+      dialog('#' + q.id + ' ' + qTitle(q), body);
+      renderPanel();
+    }
+    return true;
+  }
+  function checkHash() {
+    if (!/^#[gqa]=/.test(location.hash)) return;
+    const h = location.hash;
+    history.replaceState(null, '', location.pathname + location.search);
+    handleIncoming(h);
   }
 
   // ---------- Clock ----------
@@ -658,7 +960,7 @@ window.App = (() => {
 
   // ---------- Boot ----------
   function boot() {
-    document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
+    $('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setTab(b.dataset.tab); });
     const panel = $('#panel');
     panel.addEventListener('click', e => {
       const b = e.target.closest('[data-a],[data-d]');
@@ -676,19 +978,18 @@ window.App = (() => {
       else toast(gpsErr ? 'GPS: ' + gpsErr : 'Waiting for GPS...');
     });
     $('#btnFit').addEventListener('click', fitRemaining);
+    $('#dlgOk').addEventListener('click', () => { $('#dialog').hidden = true; });
+    document.querySelectorAll('#rolepick [data-role]').forEach(b => b.addEventListener('click', () => { setRole(b.dataset.role); checkHash(); }));
+    window.addEventListener('hashchange', checkHash);
 
-    if (location.hash.startsWith('#g=')) {
-      if (confirm('Load the shared game? It replaces the game on this phone.')) { try { importCode(location.hash); } catch (e) { toast('The shared link was broken'); } }
-      history.replaceState(null, '', location.pathname + location.search);
-    }
-
+    renderTabs();
     tick(); setInterval(tick, 1000);
     startGps();
+    if (!role) $('#rolepick').hidden = false; else checkHash();
     loadGoogle().then(() => { initMap(); drawArea(); fitRemaining(); if (!gkey()) mapMsg('No Google Maps API key yet: add one under Setup.'); })
       .catch(e => { mapMsg(e.message + '. Check your internet connection.'); drawArea(); });
   }
 
-  // Panel text input should not re-render on every keystroke except where handled.
   document.addEventListener('DOMContentLoaded', boot);
 
   return { esc, toast, QTYPES };

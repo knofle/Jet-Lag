@@ -38,13 +38,24 @@
       <div id="panel"></div>
     </section>
 
-    <nav id="tabs">
-      <button data-tab="ask">Ask</button>
-      <button data-tab="list">Questions</button>
-      <button data-tab="timers">Timers</button>
-      <button data-tab="deck">Hider</button>
-      <button data-tab="setup">Setup</button>
-    </nav>
+    <nav id="tabs"></nav>
+
+    <div id="rolepick" class="overlay" hidden>
+      <div class="box">
+        <h2>Who is using this phone?</h2>
+        <button class="primary" data-role="seeker">Seeker</button>
+        <button class="primary" data-role="hider">Hider</button>
+        <p class="muted small">You can change this later under Setup.</p>
+      </div>
+    </div>
+
+    <div id="dialog" class="overlay" hidden>
+      <div class="box">
+        <h2 id="dlgTitle"></h2>
+        <div id="dlgBody"></div>
+        <button class="primary" id="dlgOk">OK</button>
+      </div>
+    </div>
 
     <div id="toast" hidden></div>
     <div id="busy" hidden>Calculating...</div>

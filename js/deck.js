@@ -211,5 +211,11 @@ window.Deck = (() => {
     render(el, size);
   }
 
-  return { render, onClick, bonusMins: () => st ? st.hand.filter(c => c.kind === 'time').reduce((s, c) => s + c.mins, 0) : 0 };
+  function drawFor(k, size) {
+    ensure(size);
+    const q = App.QTYPES[k];
+    draw(q.draw, q.keep, q.label + ' answered');
+  }
+
+  return { render, onClick, drawFor, bonusMins: () => st ? st.hand.filter(c => c.kind === 'time').reduce((s, c) => s + c.mins, 0) : 0 };
 })();
