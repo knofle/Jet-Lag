@@ -6,7 +6,7 @@ window.App = (() => {
   const r5 = n => Math.round(n * 1e5) / 1e5;
   const uid = () => Math.random().toString(36).slice(2, 9);
   // Bump on every change so you can see which version a phone is running (Setup tab).
-  const VERSION = '13 (17 Dec 2026)';
+  const VERSION = '14 (17 Dec 2026)';
 
   // ---------- Rules and presets (metric versions of the show's numbers, all editable) ----------
   const SIZES = {
@@ -261,7 +261,7 @@ window.App = (() => {
       window.__gmInit = res;
       window.gm_authFailure = () => mapMsg('Google Maps refused the API key. Check it under Setup.');
       const s = document.createElement('script'), k = gkey();
-      s.src = 'https://maps.googleapis.com/maps/api/js?' + (k ? 'key=' + encodeURIComponent(k) + '&' : '') + 'callback=__gmInit&loading=async';
+      s.src = 'https://maps.googleapis.com/maps/api/js?' + (k ? 'key=' + encodeURIComponent(k) + '&' : '') + 'callback=__gmInit&loading=async' + (I18N.on ? '&language=no&region=NO' : '');
       s.async = true;
       s.onerror = () => rej(new Error('Could not load Google Maps'));
       document.head.appendChild(s);
@@ -882,7 +882,7 @@ window.App = (() => {
     h += `<p class="muted small">Timers run on each phone separately. Start them on all phones, or share the game link after starting.</p>`;
     h += `<h3>Other timers</h3><p class="muted small">For curses, rests, anything.</p>`;
     for (const c of t.custom) h += `<div class="row timerrow"><span>${esc(c.label)}</span><b data-due="${c.end}"></b><button data-a="cdel" data-id="${c.id}">Remove</button></div>`;
-    h += `<div class="row"><input id="ctLabel" placeholder="Label" value="Curse"><input id="ctMins" type="number" min="1" value="10" style="width:5em"><button data-a="cadd">Add</button></div>`;
+    h += `<div class="row"><input id="ctLabel" placeholder="Label" value="${esc(I18N.tr('Curse'))}"><input id="ctMins" type="number" min="1" value="10" style="width:5em"><button data-a="cadd">Add</button></div>`;
     const open = isHider() ? [] : S.q.filter(q => q.ans == null);
     if (open.length) {
       h += `<h3>Waiting for answers</h3>`;
@@ -898,7 +898,8 @@ window.App = (() => {
         <button data-a="role" data-k="seeker" class="${role === 'seeker' ? 'on' : ''}">Seeker</button>
         <button data-a="role" data-k="hider" class="${role === 'hider' ? 'on' : ''}">Hider</button></div>
       <label>Appearance <select data-c="theme">
-        ${[['auto', 'Auto (follow the phone)'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<option value="${v}" ${theme() === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+        ${[['auto', 'Auto (follow the phone)'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<option value="${v}" ${theme() === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Language <select data-c="lang"><option value="en">English</option><option value="no" ${I18N.on ? 'selected' : ''}>Norsk</option></select></label>`;
     h += `<h3>Game</h3><label>Map mode <select data-c="mode">
         <option value="digital" ${S.mode === 'digital' ? 'selected' : ''}>Digital map: the app shades the map for the seekers</option>
         <option value="physical" ${S.mode === 'physical' ? 'selected' : ''}>Physical map: paper maps, the app only relays answers</option></select></label>`;
@@ -1076,6 +1077,7 @@ window.App = (() => {
       case 'mode': S.mode = i.value; save(); renderTabs(); drawArea(); break;
       case 'drawHelp': S.drawHelp = i.checked; save(); break;
       case 'theme': localStorage.setItem('hs_theme', i.value); applyTheme(); return;
+      case 'lang': localStorage.setItem('hs_lang', i.value); location.reload(); return;
       case 'size': {
         const z = SIZES[i.value];
         S.size = i.value; S.zoneR = z.zoneR; S.t.hideMins = z.hideMins; save();
@@ -1112,6 +1114,7 @@ window.App = (() => {
     catch (e) { prompt('Copy this:', text); }
   }
   async function shareUrl(url, title, text) {
+    title = I18N.tr(title); text = I18N.tr(text);
     if (navigator.share) {
       try { await navigator.share({ title, text, url }); return; }
       catch (e) { if (e.name === 'AbortError') return; }
@@ -1210,7 +1213,8 @@ window.App = (() => {
     return { kind: m[1], q };
   }
   async function sendText(q, withAns, title) {
-    const text = messageText(q, withAns);
+    const text = I18N.msg(messageText(q, withAns));
+    title = I18N.tr(title);
     if (navigator.share) {
       try { await navigator.share({ title, text }); return; }
       catch (e) { if (e.name === 'AbortError') return; }
