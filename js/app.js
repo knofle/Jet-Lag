@@ -6,7 +6,7 @@ window.App = (() => {
   const r5 = n => Math.round(n * 1e5) / 1e5;
   const uid = () => Math.random().toString(36).slice(2, 9);
   // Bump on every change so you can see which version a phone is running (Setup tab).
-  const VERSION = '9 (17 Dec 2026)';
+  const VERSION = '10 (17 Dec 2026)';
 
   // ---------- Rules and presets (metric versions of the show's numbers, all editable) ----------
   const SIZES = {
@@ -677,7 +677,9 @@ window.App = (() => {
     if (last && last.ans == null) {
       h += `<div class="sendbox"><b>Question #${last.id} is ready.</b> Send it to the hider:
         <div class="row"><button class="primary" data-a="sendq" data-u="${last.uid}">Send to hider</button></div>
-        <button data-a="newq">Ask another question</button></div>`;
+        <p class="small"><b>Asked out loud or by text instead?</b> Tap what the hider answered:</p>
+        <div class="ans">${ansButtons(last, last.ans, 'ans', `data-id="${last.id}"`)}</div>
+        <div class="row"><button data-a="newq">Ask another question</button><button data-a="qdel" data-id="${last.id}" class="danger">Delete</button></div></div>`;
     } else h += formHtml('Ask this question');
     h += pasteHtml('an answer from the hider');
     if (physical()) {
@@ -689,8 +691,10 @@ window.App = (() => {
         if (q.ans == null) h += ` <span class="due" data-due="${dueAt(q)}"></span>`;
         h += `</div><div class="bigans">${q.ans == null ? '<span class="muted">Waiting for the hider...</span>' : esc(ansText(q))}</div>`;
         if (S.drawHelp && q.ans != null) h += `<div class="drawhelp">${esc(helpText(q))}</div>`;
-        if (q.ans == null) h += `<div class="qtools"><button data-a="sendq" data-u="${q.uid}">Send again</button><button data-a="qdel" data-id="${q.id}" class="danger">Delete</button></div>`;
-        h += `</div>`;
+        h += `<div class="ans">${ansButtons(q, q.ans, 'ans', `data-id="${q.id}"`)}</div><div class="qtools">`;
+        if (q.ans == null) h += `<button data-a="sendq" data-u="${q.uid}">Send again</button>`;
+        else h += `<button data-a="ans" data-id="${q.id}" data-v="">Clear answer</button>`;
+        h += `<button data-a="qdel" data-id="${q.id}" class="danger">Delete</button></div></div>`;
       }
     }
     el.innerHTML = h;
@@ -918,7 +922,7 @@ window.App = (() => {
       }
       case 'newq': lastAsked = null; break;
       case 'sendq': { const sq = S.q.find(x => x.uid === b.dataset.u); if (sq) sendText(sq, false, 'Question for the hider'); return; }
-      case 'ans': if (q) { q.ans = b.dataset.v === '' ? null : b.dataset.v; save(); drawArea(); } break;
+      case 'ans': if (q) { q.ans = b.dataset.v === '' ? null : b.dataset.v; save(); drawArea(); toast(q.ans == null ? 'Answer cleared' : 'Saved #' + q.id + ': ' + ansText(q)); } break;
       case 'qhide': if (q) { q.hide = !q.hide; save(); } break;
       case 'qdel': if (q && confirm('Delete question #' + q.id + '?')) { S.q = S.q.filter(x => x !== q); save(); drawArea(); } break;
       case 'fit': fitRemaining(); setTab(tab); return;
